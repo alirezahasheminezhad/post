@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       url: { description: "URL to probe", default: "https://tracking.post.ir/" }
+      body: { description: "chars of response body to print", default: "0" }
 jobs:
   spike:
     runs-on: ubuntu-latest
@@ -12,7 +13,7 @@ jobs:
         with: { python-version: "3.11" }
       - run: pip install requests ddddocr
       - run: python spike.py
-        env: { PROBE_URL: "${{ inputs.url }}" }
+        env: { PROBE_URL: "${{ inputs.url }}", PRINT_BODY: "${{ inputs.body }}" }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: spike-out, path: out/ }

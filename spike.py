@@ -44,6 +44,8 @@ if r is not None:
     say("status", r.status_code, "| final url", r.url, "| bytes", len(r.content))
     open(f"{OUT}/index.html", "wb").write(r.content)
     html = r.text
+    if int(os.environ.get("PRINT_BODY") or 0):
+        say("body:", html[: int(os.environ["PRINT_BODY"])])
     say("forms:", re.findall(r"<form[^>]*>", html, re.I))
     say("inputs:", re.findall(r"<input[^>]*>", html, re.I))
     say("imgs:", re.findall(r"<img[^>]*>", html, re.I))
