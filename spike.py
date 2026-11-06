@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 
 import requests
 
-URL = "https://tracking.post.ir/"
+URL = os.environ.get("PROBE_URL") or "https://tracking.post.ir/"
 OUT = "out"
 os.makedirs(OUT, exist_ok=True)
 log = []
@@ -52,6 +52,16 @@ if r is not None:
         "url-like strings in page:",
         sorted(set(re.findall(r"[\"']([^\"']*(?:captcha|ajax|api|\.aspx|\.ashx|\.php)[^\"']*)[\"']", html, re.I)))[:40],
     )
+    # SPA sites keep their API calls in the JS bundles, so list endpoint-like strings from each one
+    for i, src in enumerate(re.findall(r"<script[^>]*src=[\"']([^\"']+)", html, re.I)[:8]):
+        try:
+            js = s.get(urljoin(URL, src), timeout=30).text
+        except Exception as e:
+            say("script", src, "failed:", e)
+            continue
+        open(f"{OUT}/script{i}.js", "w").write(js)
+        found = sorted(set(re.findall(r"[\"'](/?(?:api|v\d)/[^\"'\s]{2,80}|https?://[^\"'\s]{5,100})[\"']", js)))
+        say("script", src, len(js), "bytes | endpoints:", found[:25])
     m = re.search(r"<img[^>]+src=[\"']([^\"']*captcha[^\"']*)", html, re.I)
     if m:
         c = s.get(urljoin(URL, m.group(1)), timeout=30)
