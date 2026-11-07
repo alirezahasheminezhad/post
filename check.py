@@ -2,6 +2,7 @@
 Run by .github/workflows/check.yml (daily, or dispatched by the Worker on /add and /check)."""
 import hashlib
 import os
+import time
 
 import requests
 
@@ -36,7 +37,10 @@ def refresh(p):
 
 def main():
     only_new = os.environ.get("ONLY_NEW") == "1"
+    if only_new:
+        time.sleep(45)  # KV is eventually consistent and the Worker dispatches right after writing the new parcel
     parcels = requests.get(f"{WORKER}/api/parcels", headers=AUTH, timeout=30).json()
+    print(len(parcels), "active parcels, only_new =", only_new)
     updates = []
     for p in parcels:
         if only_new and p["last"]:
@@ -53,6 +57,7 @@ def main():
                 say(p["chat"], f"📦 {p['code']} {p['note']}\n" + "\n\n".join(fmt(e) for e in new) + end)
             elif only_new:
                 say(p["chat"], f"{p['code']} {p['note']}\nهنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
+        print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
         updates.append({k: p[k] for k in ("key", "last", "done", "fails")})
     requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
 
