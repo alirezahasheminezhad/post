@@ -8,16 +8,18 @@ const BOT = "posttrackerkalandar_bot";
 const BTN = {
   add: { text: "➕ ثبت مرسوله", callback_data: "add" },
   list: { text: "📋 مرسوله‌ها", callback_data: "list" },
+  history: { text: "📜 تاریخچه", callback_data: "history" },
   check: { text: "🔄 چک فوری", callback_data: "check" },
   help: { text: "❓ راهنما", callback_data: "help" },
 };
-const MENU = { inline_keyboard: [[BTN.add, BTN.list], [BTN.check, BTN.help]] };
+const MENU = { inline_keyboard: [[BTN.add, BTN.list], [BTN.history, BTN.check], [BTN.help]] };
 // Commands start each line so Telegram lays them out left-to-right instead of mangling the Persian text.
 const HELP = [
   "📦 رهگیر پست",
   "",
   "/add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
-  "/list — مرسوله‌ها، با دکمه‌ی حذف",
+  "/list — مرسوله‌های در حال پیگیری، با دکمه‌ی حذف",
+  "/history — تحویل‌شده‌ها (دیگه چک نمی‌شن ولی نگه داشته می‌شن)",
   "/check — چک فوری همه",
   "/cancel — انصراف از ثبت",
   "",
@@ -54,14 +56,22 @@ const dispatch = (env, onlyNew) =>
     body: JSON.stringify({ ref: "main", inputs: { only_new: onlyNew } }),
   });
 
-async function renderList(env, chat) {
+// Active parcels (still checked daily) or, with history=true, the delivered ones (kept, no longer checked).
+async function renderList(env, chat, history = false) {
   const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
-  const ps = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
-  const item = (p) => `${p.done ? "✅" : "⏳"} ${p.note || "مرسوله"}\n🔢 ${p.code}\n${p.status ? `📍 ${p.status}` : "هنوز استعلام نشده"}`;
+  const all = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
+  const ps = all.filter((p) => !!p.done === history);
+  const item = (p) =>
+    `${p.done ? "✅" : "⏳"} ${p.note || "مرسوله"}\n🔢 ${p.code}\n${p.status ? `📍 ${p.status}` : "هنوز استعلام نشده"}${p.at ? `\n🕒 ${p.at}` : ""}`;
+  if (history)
+    return {
+      text: ps.length ? `📜 تاریخچه‌ی تحویل‌شده‌ها\n\n${ps.map(item).join("\n\n")}` : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
+      markup: { inline_keyboard: [[BTN.list, BTN.add]] },
+    };
   const rows = ps.map((p) => [{ text: `🗑 ${p.note || p.code.slice(-8)}`, callback_data: `del:${p.code}` }]);
   return {
-    text: ps.length ? `📋 مرسوله‌ها\n\n${ps.map(item).join("\n\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی ثبت نشده.",
-    markup: { inline_keyboard: [...rows, [BTN.add, BTN.check]] },
+    text: ps.length ? `📋 در حال پیگیری\n\n${ps.map(item).join("\n\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی در حال پیگیری نیست.",
+    markup: { inline_keyboard: [...rows, [BTN.add, BTN.history]] },
   };
 }
 
@@ -111,6 +121,7 @@ async function act(env, ctx, a) {
       return valid(code) ? add(code, args.slice(1).join(" ")) : send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
     }
     case "list":
+    case "history":
     case "del": { // /del without a code just shows the list, whose buttons delete
       let note = "";
       if (cmd === "del" && args[0]) {
@@ -119,7 +130,7 @@ async function act(env, ctx, a) {
         await env.KV.delete(key);
         note = "🗑 حذف شد.\n\n";
       }
-      const { text, markup } = await renderList(env, chat);
+      const { text, markup } = await renderList(env, chat, cmd === "history");
       return a.msgId
         ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, text: note + text, reply_markup: markup })
         : send(note + text, markup);

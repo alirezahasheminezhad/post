@@ -130,4 +130,18 @@ assert.equal(cur.last, 8);
 assert.equal(cur.status, "تحویل شد");
 assert.equal(store.has("p:1:gone"), false);
 assert.equal((await (await worker.fetch(new Request("https://w/api/parcels", { headers: API }), env)).json()).length, 0); // done -> no longer checked
+
+// delivered parcel leaves the active list but stays in the history (with its stored timeline)
+await worker.fetch(new Request("https://w/api/update", { method: "POST", headers: API, body: JSON.stringify([{ key: parcels[0].key, events: [{ index: "1" }, { index: "8" }] }]) }), env);
+assert.equal((await KV.get(parcels[0].key, "json")).events.length, 2);
+await send("/list");
+assert.match(sent().text, /چیزی در حال پیگیری نیست/);
+assert.doesNotMatch(sent().text, new RegExp(CODE));
+await send("/history");
+assert.match(sent().text, new RegExp(CODE));
+assert.match(sent().text, /d t/);
+await press("history", GROUP, 70);
+assert.equal(calls.find((c) => c.method === "editMessageText").body.message_id, 70);
+await send("/add " + CODE); // a delivered code can't be re-added by accident
+assert.match(sent().text, /قبلاً/);
 console.log("ok");

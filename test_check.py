@@ -9,6 +9,7 @@ check.track = lambda code: {"events": evs}
 p = {"code": "x", "note": "", "chat": 1, "last": 0, "fails": 2, "done": False}
 assert [e["index"] for e in check.refresh(p)] == ["1", "2"] and p["last"] == 2 and p["done"] and p["fails"] == 0
 assert p["status"] == "مرسوله تحویل گیرنده گردیده است" and p["at"] == "d t"
+assert [e["index"] for e in p["events"]] == ["1", "2"] and p["events"][0]["location"] == ""  # full timeline kept
 assert check.refresh(p) == []  # nothing new on the next check
 
 # message format: owner + code first, newest status with an icon, earlier steps listed, delivered note

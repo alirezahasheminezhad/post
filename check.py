@@ -46,10 +46,10 @@ def fmt(p, new):
 
 def refresh(p):
     """Fetch the parcel, return events newer than p['last'] and update p."""
-    new = sorted(
-        (e for e in track(p["code"])["events"] if int(e["index"]) > p["last"]),
-        key=lambda e: int(e["index"]),
-    )
+    events = track(p["code"])["events"]
+    # the whole timeline is kept with the parcel (post.ir only serves ~6 months), so it can be exported later
+    p["events"] = [{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")} for e in events]
+    new = sorted((e for e in events if int(e["index"]) > p["last"]), key=lambda e: int(e["index"]))
     if new:
         p["last"] = int(new[-1]["index"])
         p["done"] = DELIVERED in new[-1]["status"]
@@ -80,7 +80,7 @@ def main():
             elif only_new:
                 say(p["chat"], f"{RLM}📦 {p['note'] or 'مرسوله'}\n{RLM}🔢 {p['code']}\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
         print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
-        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at") if k in p})
+        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events") if k in p})
     requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
 
 

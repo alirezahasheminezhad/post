@@ -12,7 +12,7 @@ jobs:
           T="https://api.telegram.org/bot${TG}"
           S=$(printf '%s' "${TG}webhook" | sha256sum | cut -d' ' -f1)
           curl -sS "$T/setWebhook" -d "url=${URL%/}/tg" -d "secret_token=$S" -d 'allowed_updates=["message","callback_query"]' -d drop_pending_updates=true; echo
-          curl -sS "$T/setMyCommands" --data-urlencode 'commands=[{"command":"menu","description":"منوی ربات"},{"command":"add","description":"ثبت مرسوله"},{"command":"list","description":"مرسوله‌ها"},{"command":"check","description":"چک فوری"},{"command":"cancel","description":"انصراف"}]'; echo
+          curl -sS "$T/setMyCommands" --data-urlencode 'commands=[{"command":"menu","description":"منوی ربات"},{"command":"add","description":"ثبت مرسوله"},{"command":"list","description":"در حال پیگیری"},{"command":"history","description":"تاریخچه‌ی تحویل‌شده‌ها"},{"command":"check","description":"چک فوری"},{"command":"cancel","description":"انصراف"}]'; echo
           curl -sS "$T/setChatMenuButton" -d 'menu_button={"type":"commands"}'; echo
           curl -sS "$T/getWebhookInfo" | jq '.result | {url, allowed_updates, pending_update_count, last_error_message}'
         env:
