@@ -52,10 +52,10 @@ def track(code: str, tries: int = 8) -> dict:
             json={"trackingCode": code, "captchaCode": guess, "captchaSession": c["session"]},
             timeout=60,
         ).json()
-        if d.get("captcha_error"):
+        if d.get("error"):  # wrong captcha, or post.ir timing out behind rahgir: pause, retry with a fresh captcha
+            err = d["error"]
+            time.sleep(3)
             continue
-        if d.get("error"):
-            raise RuntimeError(d["error"])
         d["data"]["attempts"] = attempt
         return d["data"]
     raise RuntimeError(err)
