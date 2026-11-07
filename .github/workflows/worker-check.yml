@@ -1,0 +1,19 @@
+name: worker-check
+# Smoke test of the deployed Worker: auth works, TG_TOKEN matches, KV binding is reachable.
+on:
+  workflow_dispatch:
+    inputs:
+      url: { description: "Worker URL", required: true }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          URL=${URL%/}
+          A=$(printf '%s' "${TG}api" | sha256sum | cut -d' ' -f1)
+          echo "api without auth   -> $(curl -s -o /dev/null -w '%{http_code}' "$URL/api/parcels")  (want 403)"
+          echo "webhook without secret -> $(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/tg")  (want 403)"
+          echo "api with auth:"; curl -s -w '\nHTTP %{http_code}\n' -H "Authorization: Bearer $A" "$URL/api/parcels"
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+          URL: ${{ inputs.url }}
