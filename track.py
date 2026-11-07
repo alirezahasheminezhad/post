@@ -3,10 +3,12 @@
 import base64
 import io
 import sys
+import time
 
 import requests
 
 ROOT = "https://track.rahgir.app"
+BASE = ROOT + "/post"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 }
@@ -29,16 +31,13 @@ def solve(png: bytes) -> str:
 def track(code: str, tries: int = 8) -> dict:
     s = requests.Session()
     s.headers.update(HEADERS)
-    base = None
+    err = "captcha not solved"
     for attempt in range(1, tries + 1):
-        # shortcut: tries both /post and the root since app.js uses root-relative paths; hardcode once known
-        for b in [base] if base else [ROOT + "/post", ROOT]:
-            r = s.get(f"{b}/get_captcha", timeout=30)
-            if r.ok and "json" in r.headers.get("content-type", ""):
-                base = b
-                break
-        else:
-            raise RuntimeError(f"no captcha endpoint (last status {r.status_code})")
+        r = s.get(f"{BASE}/get_captcha", timeout=30)
+        if not r.ok:  # e.g. rahgir's own server timing out against post.ir: HTTP 500 + the reason
+            err = f"get_captcha {r.status_code}: {r.text[:150]}"
+            time.sleep(3)
+            continue
         c = r.json()
         img = c["image"]
         if img.startswith("data:"):
@@ -49,7 +48,7 @@ def track(code: str, tries: int = 8) -> dict:
         if len(guess) != 4:
             continue
         d = s.post(
-            f"{base}/track",
+            f"{BASE}/track",
             json={"trackingCode": code, "captchaCode": guess, "captchaSession": c["session"]},
             timeout=60,
         ).json()
@@ -59,7 +58,7 @@ def track(code: str, tries: int = 8) -> dict:
             raise RuntimeError(d["error"])
         d["data"]["attempts"] = attempt
         return d["data"]
-    raise RuntimeError("captcha not solved")
+    raise RuntimeError(err)
 
 
 if __name__ == "__main__":
