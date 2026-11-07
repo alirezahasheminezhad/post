@@ -1,0 +1,21 @@
+name: check
+# Daily at 08:30 Tehran, plus on demand: the Worker dispatches this on /add (only_new=1) and /check (only_new=0).
+on:
+  schedule: [{ cron: "0 5 * * *" }]
+  workflow_dispatch:
+    inputs:
+      only_new: { description: "1 = only parcels never looked up yet", default: "0" }
+concurrency: check
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python check.py
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+          WORKER_URL: https://post-tracker.ezaccess14ea188.workers.dev
+          ONLY_NEW: ${{ inputs.only_new }}
