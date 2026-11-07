@@ -37,6 +37,9 @@ const dispatched = () => calls.find((c) => c.url.includes("dispatches"))?.body.i
 const CODE = "052640518000333720009111";
 const KEY = `p:${GROUP}:${CODE}`;
 
+// GET / tells which version is live
+assert.match(await (await worker.fetch(new Request("https://w/"), env)).text(), /post-tracker 2026/);
+
 // wrong webhook secret -> rejected, nothing happens
 assert.equal((await post({ message: {} }, "nope")).status, 403);
 assert.equal(calls.length, 0);

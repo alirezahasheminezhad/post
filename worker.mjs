@@ -54,12 +54,16 @@ const hex = async (s) =>
 const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
 const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
 
-const tg = (env, method, body) =>
-  fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
+const VERSION = "post-tracker 2026-11-07 buttons+history"; // shown at GET / so we can tell which code is live
+const tg = async (env, method, body) => {
+  const r = await fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  if (!r.ok) console.log("telegram error", method, r.status, await r.clone().text()); // visible in the Worker's logs
+  return r;
+};
 
 // Starts the GitHub Action that does the real lookup (OCR can't run in a Worker).
 const dispatch = (env, onlyNew) =>
@@ -216,6 +220,6 @@ export default {
         return new Response("ok");
       }
     }
-    return new Response("ok");
+    return new Response(VERSION);
   },
 };
