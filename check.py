@@ -48,6 +48,7 @@ def main():
         try:
             new = refresh(p)
         except Exception as e:
+            print(p["code"], "lookup failed:", repr(e))
             p["fails"] += 1
             if p["fails"] == 3:  # tell once, not every run
                 say(p["chat"], f"⚠️ استعلام {p['code']} سه بار ناموفق بود ({e})")
