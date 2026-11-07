@@ -1,0 +1,10 @@
+name: try-look
+# Sends the bot's /start and /list screens to the owner's private chat, using the real Worker code, and prints Telegram's replies.
+on: workflow_dispatch
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node try-look.mjs
+        env: { TG: "${{ secrets.TELEGRAM_TOKEN }}" }
