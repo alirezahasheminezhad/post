@@ -1,0 +1,22 @@
+name: rubika-setup
+# Needs the repo secret RUBIKA_TOKEN. Prints the bot's info and the chats it has recently seen (to find the group's chat_id);
+# with send_to it also sends a test message there.
+on:
+  workflow_dispatch:
+    inputs:
+      send_to: { description: "chat_id to send a test message to (optional)", default: "" }
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          API="https://botapi.rubika.ir/v3/${RK}"
+          post() { curl -sS -X POST "$API/$1" -H 'content-type: application/json' -d "$2"; }
+          post getMe '{}' | jq -c .
+          post getUpdates '{"limit":50}' | tee u.json | jq -c '{status, updates: (.data.updates | length)}'
+          jq -r '.data.updates[]? | [.chat_id, .type, ((.new_message.text // .inline_message.text // "") | .[:40])] | @tsv' u.json | sort -u
+          [ -n "$TO" ] && post sendMessage "$(jq -nc --arg c "$TO" '{chat_id:$c, text:"✅ تست ربات رهگیر پست"}')" | jq -c .
+          exit 0
+        env:
+          RK: ${{ secrets.RUBIKA_TOKEN }}
+          TO: ${{ inputs.send_to }}

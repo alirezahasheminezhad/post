@@ -19,3 +19,5 @@ jobs:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
           WORKER_URL: https://post-tracker.ezaccess14ea188.workers.dev
           ONLY_NEW: ${{ inputs.only_new }}
+          RUBIKA_TOKEN: ${{ secrets.RUBIKA_TOKEN }}
+          RUBIKA_CHAT: ""  # set to the Rubika group's chat_id (see the rubika-setup workflow)

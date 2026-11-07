@@ -1,14 +1,31 @@
 // Cloudflare Worker: Telegram webhook for the Iran Post tracker. Paste this whole file into the Worker editor.
-// Bindings: KV (namespace post-tracker). Secrets: TG_TOKEN (bot token), GH_PAT (GitHub token, Actions: read+write on the repo).
+// Bindings: KV (namespace). Secrets: TG_TOKEN (bot token), GH_PAT (GitHub token, Actions: read+write on the repo).
 // The webhook secret and the Actions<->Worker API secret are derived from TG_TOKEN, so there is nothing else to configure.
 const ALLOWED = [-1004253298178, 6560822534]; // group "postban" + owner's private chat
 const REPO = "alirezahasheminezhad/post";
-const HELP =
-  "/add کد توضیح  ← ثبت مرسوله (مثلاً: /add 052640518000333720009111 آقای فلانی)\n" +
-  "/list  ← مرسوله‌های ثبت‌شده\n" +
-  "/del کد  ← حذف مرسوله\n" +
-  "/check  ← چک فوری همه\n" +
-  "هر ۲۴ ساعت وضعیت‌ها چک می‌شه و فقط در صورت تغییر پیام می‌دم.";
+const BOT = "posttrackerkalandar_bot";
+
+const BTN = {
+  add: { text: "➕ ثبت مرسوله", callback_data: "add" },
+  list: { text: "📋 مرسوله‌ها", callback_data: "list" },
+  check: { text: "🔄 چک فوری", callback_data: "check" },
+  help: { text: "❓ راهنما", callback_data: "help" },
+};
+const MENU = { inline_keyboard: [[BTN.add, BTN.list], [BTN.check, BTN.help]] };
+// Commands start each line so Telegram lays them out left-to-right instead of mangling the Persian text.
+const HELP = [
+  "📦 رهگیر پست",
+  "",
+  "/add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
+  "/list — مرسوله‌ها، با دکمه‌ی حذف",
+  "/check — چک فوری همه",
+  "/cancel — انصراف از ثبت",
+  "",
+  "ثبت سریع با یک پیام:",
+  "/add 052640518000333720009111 آقای فلانی",
+  "",
+  "هر ۲۴ ساعت خودکار چک می‌کنم و فقط وقتی چیزی تغییر کنه خبر می‌دم.",
+].join("\n");
 
 const hex = async (s) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))]
@@ -37,40 +54,105 @@ const dispatch = (env, onlyNew) =>
     body: JSON.stringify({ ref: "main", inputs: { only_new: onlyNew } }),
   });
 
-async function onMessage(m, env, ctx) {
-  const chat = m.chat.id;
-  const text = m.text || "";
-  if (!ALLOWED.includes(chat) || !text.startsWith("/")) return;
-  const [head, ...rest] = text.trim().split(/\s+/);
-  const cmd = head.split("@")[0].slice(1).toLowerCase();
-  const say = (t) => tg(env, "sendMessage", { chat_id: chat, text: t });
-  const key = (code) => `p:${chat}:${code}`;
+async function renderList(env, chat) {
+  const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
+  const ps = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
+  const item = (p) => `${p.done ? "✅" : "⏳"} ${p.note || "مرسوله"}\n🔢 ${p.code}\n${p.status ? `📍 ${p.status}` : "هنوز استعلام نشده"}`;
+  const rows = ps.map((p) => [{ text: `🗑 ${p.note || p.code.slice(-8)}`, callback_data: `del:${p.code}` }]);
+  return {
+    text: ps.length ? `📋 مرسوله‌ها\n\n${ps.map(item).join("\n\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی ثبت نشده.",
+    markup: { inline_keyboard: [...rows, [BTN.add, BTN.check]] },
+  };
+}
 
-  if (cmd === "add") {
-    const code = norm(rest[0] || "");
-    if (!valid(code)) return say("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
-    if (await env.KV.get(key(code))) return say("این کد قبلاً ثبت شده.");
-    const note = rest.slice(1).join(" ");
-    await env.KV.put(key(code), JSON.stringify({ chat, code, note, last: 0, done: false, fails: 0 }));
+// One entry point for typed commands, plain-text answers of the guided /add, and button presses.
+async function act(env, ctx, a) {
+  const { chat, user, cmd, args } = a;
+  const send = (text, markup, extra) => tg(env, "sendMessage", { chat_id: chat, text, reply_markup: markup, ...extra });
+  const stateKey = `s:${chat}:${user}`;
+  // force_reply + selective makes the asked person's client open a reply to this message, which is also
+  // what lets the bot see the answer in a group while Telegram's privacy mode is on.
+  const ask = async (text, state, placeholder) => {
+    await env.KV.put(stateKey, JSON.stringify(state), { expirationTtl: 600 });
+    const name = a.name || "شما";
+    return send(`${name}، ${text}`, { force_reply: true, selective: true, input_field_placeholder: placeholder }, {
+      entities: [{ type: "text_mention", offset: 0, length: name.length, user: { id: user } }],
+      reply_to_message_id: a.replyTo,
+    });
+  };
+  const add = async (code, note) => {
+    await env.KV.delete(stateKey);
+    const key = `p:${chat}:${code}`;
+    if (await env.KV.get(key)) return send("این کد قبلاً ثبت شده.", MENU);
+    await env.KV.put(key, JSON.stringify({ chat, code, note, last: 0, done: false, fails: 0 }));
     ctx.waitUntil(dispatch(env, "1"));
-    return say(`✅ ثبت شد: ${code} ${note}\nدر حال استعلام؛ وضعیت تا حدود یک دقیقه دیگه می‌رسه.`);
+    return send(`✅ ثبت شد\n👤 ${note || "—"}\n🔢 ${code}\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU);
+  };
+
+  if (a.text !== undefined) { // plain text: continue a guided /add, otherwise ignore
+    const st = await env.KV.get(stateKey, "json");
+    if (!st) return;
+    if (st.step === "note") return add(st.code, a.text.trim());
+    const code = norm(a.text);
+    return valid(code)
+      ? ask("این مرسوله مال کیه؟ اسم یا توضیح بنویس (یا /skip).", { step: "note", code }, "مثلاً آقای فلانی")
+      : ask("کد معتبر نیست؛ فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم. دوباره بفرست.", st, "کد رهگیری");
   }
-  if (cmd === "list") {
-    const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
-    const ps = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
-    return say(ps.map((p) => `${p.done ? "✅" : "⏳"} ${p.code} ${p.note}`).join("\n") || "چیزی ثبت نشده.");
+  if (cmd === "skip") {
+    const st = await env.KV.get(stateKey, "json");
+    return st?.step === "note" ? add(st.code, "") : undefined;
   }
-  if (cmd === "del") {
-    const code = norm(rest[0] || "");
-    if (!(await env.KV.get(key(code)))) return say("این کد پیدا نشد.");
-    await env.KV.delete(key(code));
-    return say("حذف شد.");
+  await env.KV.delete(stateKey); // any other command abandons a half-finished /add
+
+  switch (cmd) {
+    case "add": {
+      if (!args[0]) return ask("کد رهگیری مرسوله رو بفرست (۱۳، ۱۴ یا ۲۴ رقم) 🔢", { step: "code" }, "کد رهگیری");
+      const code = norm(args[0]);
+      return valid(code) ? add(code, args.slice(1).join(" ")) : send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
+    }
+    case "list":
+    case "del": { // /del without a code just shows the list, whose buttons delete
+      let note = "";
+      if (cmd === "del" && args[0]) {
+        const key = `p:${chat}:${norm(args[0])}`;
+        if (!(await env.KV.get(key))) return send("این کد پیدا نشد.");
+        await env.KV.delete(key);
+        note = "🗑 حذف شد.\n\n";
+      }
+      const { text, markup } = await renderList(env, chat);
+      return a.msgId
+        ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, text: note + text, reply_markup: markup })
+        : send(note + text, markup);
+    }
+    case "check":
+      ctx.waitUntil(dispatch(env, "0"));
+      return send("🔄 چک شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.");
+    case "cancel":
+      return send("انصراف داده شد.", MENU);
+    case "help":
+      return send(HELP, MENU);
+    case "start":
+    case "menu":
+      return send("📦 رهگیر پست؛ یکی رو انتخاب کن 👇", MENU);
   }
-  if (cmd === "check") {
-    ctx.waitUntil(dispatch(env, "0"));
-    return say("چک شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.");
+}
+
+async function onUpdate(u, env, ctx) {
+  const q = u.callback_query;
+  const m = q ? q.message : u.message;
+  if (!m || !m.from || !ALLOWED.includes(m.chat.id)) return;
+  if (q) {
+    ctx.waitUntil(tg(env, "answerCallbackQuery", { callback_query_id: q.id })); // stops the button's spinner
+    const [cmd, ...args] = (q.data || "").split(":");
+    return act(env, ctx, { chat: m.chat.id, user: q.from.id, name: q.from.first_name, msgId: m.message_id, cmd, args });
   }
-  return say(HELP);
+  const text = m.text || "";
+  const a = { chat: m.chat.id, user: m.from.id, name: m.from.first_name, replyTo: m.message_id };
+  if (!text.startsWith("/")) return act(env, ctx, { ...a, text });
+  const [head, ...args] = text.trim().split(/\s+/);
+  const [cmd, at] = head.slice(1).split("@");
+  if (at && at.toLowerCase() !== BOT) return; // a command meant for another bot in the group
+  return act(env, ctx, { ...a, cmd: cmd.toLowerCase(), args });
 }
 
 async function listParcels(env) {
@@ -86,8 +168,7 @@ export default {
       if (req.headers.get("x-telegram-bot-api-secret-token") !== (await hex(env.TG_TOKEN + "webhook")))
         return new Response("forbidden", { status: 403 });
       try {
-        const u = await req.json();
-        if (u.message) await onMessage(u.message, env, ctx);
+        await onUpdate(await req.json(), env, ctx);
       } catch (e) {
         console.log("handler error", e); // still answer 200 so Telegram doesn't retry the same update forever
       }
@@ -98,9 +179,9 @@ export default {
         return new Response("forbidden", { status: 403 });
       if (url.pathname === "/api/parcels") return Response.json(await listParcels(env));
       if (url.pathname === "/api/update" && req.method === "POST") {
-        for (const u of await req.json()) {
-          const cur = await env.KV.get(u.key, "json");
-          if (cur) await env.KV.put(u.key, JSON.stringify({ ...cur, last: u.last, done: u.done, fails: u.fails })); // skip if deleted meanwhile
+        for (const { key, ...patch } of await req.json()) {
+          const cur = await env.KV.get(key, "json");
+          if (cur) await env.KV.put(key, JSON.stringify({ ...cur, ...patch })); // skip if deleted meanwhile
         }
         return new Response("ok");
       }

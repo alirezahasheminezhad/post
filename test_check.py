@@ -8,7 +8,17 @@ evs = [
 check.track = lambda code: {"events": evs}
 p = {"code": "x", "note": "", "chat": 1, "last": 0, "fails": 2, "done": False}
 assert [e["index"] for e in check.refresh(p)] == ["1", "2"] and p["last"] == 2 and p["done"] and p["fails"] == 0
+assert p["status"] == "مرسوله تحویل گیرنده گردیده است" and p["at"] == "d t"
 assert check.refresh(p) == []  # nothing new on the next check
+
+# message format: owner + code first, newest status with an icon, earlier steps listed, delivered note
+p2 = {"code": "0526", "note": "آقای علی", "done": True}
+msg = check.fmt(p2, [dict(evs[0], location="تهران"), dict(evs[1], location="مشهد")])
+lines = msg.split("\n")
+assert lines[0].endswith("📦 آقای علی") and lines[1].endswith("🔢 0526"), lines
+assert "✅ مرسوله تحویل گیرنده گردیده است" in msg and "📍 مشهد" in msg
+assert "مراحل قبلی:" in msg and "تولید بارکد" in msg and msg.endswith("پیگیری متوقف شد.")
+assert check.fmt({"code": "1", "note": "", "done": False}, [evs[0]]).count("مراحل قبلی") == 0
 
 # an upstream failure must surface its real reason, not be masked
 import track
