@@ -1,0 +1,24 @@
+name: bot
+on:
+  schedule: [{ cron: "*/30 * * * *" }]
+  workflow_dispatch:
+concurrency: bot
+permissions: { contents: write }
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python bot.py
+        env:
+          TG: ${{ secrets.TELEGRAM_TOKEN }}
+          ALLOWED_CHATS: "-1004253298178,6560822534"
+      - name: save state
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add data
+          git diff --cached --quiet || { git commit -qm "state" && git pull --rebase -q && git push -q; }
