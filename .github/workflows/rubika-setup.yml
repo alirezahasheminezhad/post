@@ -1,10 +1,11 @@
 name: rubika-setup
-# Needs the repo secret RUBIKA_TOKEN. Prints the bot's info and the chats it has recently seen (to find the group's chat_id);
-# with send_to it also sends a test message there.
+# Needs the repo secret RUBIKA_TOKEN. Prints the raw updates the bot has received (to find the group's chat_id and to see what
+# a button press looks like); with send_to it also sends a test message there (keypad=1: with inline buttons).
 on:
   workflow_dispatch:
     inputs:
       send_to: { description: "chat_id to send a test message to (optional)", default: "" }
+      keypad: { description: "1 = the test message carries inline buttons", default: "0" }
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -12,11 +13,18 @@ jobs:
       - run: |
           API="https://botapi.rubika.ir/v3/${RK}"
           post() { curl -sS -X POST "$API/$1" -H 'content-type: application/json' -d "$2"; }
-          post getMe '{}' | jq -c .
-          post getUpdates '{"limit":50}' | tee u.json | jq -c '{status, updates: (.data.updates | length)}'
-          jq -r '.data.updates[]? | [.chat_id, .type, ((.new_message.text // .inline_message.text // "") | .[:40])] | @tsv' u.json | sort -u
-          [ -n "$TO" ] && post sendMessage "$(jq -nc --arg c "$TO" '{chat_id:$c, text:"✅ تست ربات رهگیر پست"}')" | jq -c .
+          post getUpdates '{"limit":50}' | tee u.json | jq -c '{status, n: (.data.updates | length), next: .data.next_offset_id}'
+          jq -c '.data.updates[]?' u.json | cut -c1-700
+          if [ -n "$TO" ]; then
+            if [ "$KEYPAD" = 1 ]; then
+              B=$(jq -nc --arg c "$TO" '{chat_id:$c, text:"🧪 تست دکمه‌های روبیکا — یکی از دکمه‌ها رو بزن", inline_keypad:{rows:[{buttons:[{id:"t_one",type:"Simple",button_text:"✅ دکمه ۱"}]},{buttons:[{id:"t_two",type:"Simple",button_text:"📋 دکمه ۲"},{id:"t_three",type:"Simple",button_text:"📜 دکمه ۳"}]}]}}')
+            else
+              B=$(jq -nc --arg c "$TO" '{chat_id:$c, text:"✅ تست ربات رهگیر پست"}')
+            fi
+            echo "send ->"; post sendMessage "$B" | jq -c .
+          fi
           exit 0
         env:
           RK: ${{ secrets.RUBIKA_TOKEN }}
           TO: ${{ inputs.send_to }}
+          KEYPAD: ${{ inputs.keypad }}
