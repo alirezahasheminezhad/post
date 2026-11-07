@@ -1,0 +1,13 @@
+name: tg-setup
+# Prints the bot's name and the chats it has recently seen, so we can find the group's chat_id.
+on: workflow_dispatch
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          T="https://api.telegram.org/bot${TG}"
+          curl -sS "$T/getMe" | jq '{ok, bot: .result.username, can_join_groups: .result.can_join_groups, reads_all_group_msgs: (.result.can_read_all_group_messages)}'
+          curl -sS "$T/getWebhookInfo" | jq '{webhook_url: .result.url}'
+          curl -sS "$T/getUpdates" | jq -r '.result[] | (.message // .channel_post // .my_chat_member // {}) | "\(.chat.id)\t\(.chat.type)\t\(.chat.title // .chat.username // "-")\t\((.text // "")[:40])"' | sort -u
+        env: { TG: "${{ secrets.TELEGRAM_TOKEN }}" }
