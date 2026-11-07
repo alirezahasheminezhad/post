@@ -36,4 +36,29 @@ try:
     raise SystemExit("should have failed")
 except RuntimeError as e:
     assert "500" in str(e) and "Read timed out" in str(e), e
+
+# scheduling: daily at first, gaps grow x1.5 (cap 7d), movement resets, delivery stops, 90 days expires
+D = 86400
+q = {"done": False, "created": 0}
+check.schedule(q, [], now=1000)
+assert q["step"] == 1 and q["next"] == int((1000 + D - 3 * 3600) * 1000)
+for _ in range(10):
+    check.schedule(q, [], now=1000)
+assert q["next"] == int((1000 + 7 * D - 3 * 3600) * 1000)  # capped
+check.schedule(q, [1], now=1000)
+assert q["step"] == 0
+d = {"done": True, "created": 5}
+check.schedule(d, [1], now=2000)
+assert d["next"] == 0 and d["doneAt"] == 2000000
+x = {"done": False, "created": 0}
+check.schedule(x, [], now=100 * D)
+assert x["done"] and x["expired"] and x["doneAt"]
+
+# excel export: two sheets, timeline rows
+import os, tempfile
+import openpyxl
+
+f = check.export([{"code": "1", "note": "n", "done": True, "created": 1000, "doneAt": 2000, "events": [{"index": "1", "date": "d", "time": "t", "status": "s"}]}], os.path.join(tempfile.mkdtemp(), "h.xlsx"))
+wb = openpyxl.load_workbook(f)
+assert wb["مرسوله‌ها"].max_row == 2 and wb["مراحل"].max_row == 2 and wb["مرسوله‌ها"]["C2"].value == "تحویل شد"
 print("ok")

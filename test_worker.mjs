@@ -52,7 +52,9 @@ assert.equal(calls.length, 0);
 
 // quick add with Persian digits + bot suffix: stored, acknowledged with the menu, GitHub dispatched with only_new=1
 await send("/add@posttrackerkalandar_bot ۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱ آقای علی");
-assert.deepEqual(await KV.get(KEY, "json"), { chat: GROUP, code: CODE, note: "آقای علی", last: 0, done: false, fails: 0 });
+const rec = await KV.get(KEY, "json");
+assert.ok(rec.created > 0);
+assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, last: 0, done: false, fails: 0, next: 0, step: 0 });
 assert.match(sent().text, /ثبت شد/);
 assert.ok(sent().reply_markup.inline_keyboard.length >= 2);
 assert.equal(dispatched(), "1");
@@ -67,9 +69,9 @@ assert.equal([...store.keys()].filter((k) => k.startsWith("p:")).length, 1);
 // list shows the parcel with a delete button; check; help/menu/start; unknown command is ignored
 await send("/list");
 assert.match(sent().text, new RegExp(CODE));
-assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, `del:${CODE}`);
+assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, `v:${CODE}`);
 await send("/check");
-assert.equal(dispatched(), "0");
+assert.equal(calls.find((c) => c.url.includes("dispatches")).body.inputs.force, "1");
 await send("/help");
 assert.match(sent().text, /\/add/);
 await send("/menu");
@@ -77,8 +79,20 @@ assert.ok(sent().reply_markup.inline_keyboard);
 await send("/whatever");
 assert.equal(calls.length, 0);
 
-// delete through the button edits the list message in place
+// detail view, rename, per-parcel check, delete asks first then edits the message in place
+await press(`v:${CODE}`, GROUP, 62);
+assert.match(calls.find((c) => c.method === "editMessageText").body.text, new RegExp(CODE));
+await press(`chk:${CODE}`);
+assert.deepEqual(calls.find((c) => c.url.includes("dispatches")).body.inputs, { force: "1", code: CODE });
+await press(`ren:${CODE}`);
+await send("نام جدید");
+assert.equal((await KV.get(KEY, "json")).note, "نام جدید");
+await send("/ren " + CODE);
+await send("آقای علی");
 await press(`del:${CODE}`, GROUP, 61);
+assert.match(calls.find((c) => c.method === "editMessageText").body.text, /حذف بشه/);
+assert.ok(store.has(KEY));
+await press(`dly:${CODE}`, GROUP, 61);
 const edit = calls.find((c) => c.method === "editMessageText").body;
 assert.equal(edit.message_id, 61);
 assert.match(edit.text, /حذف شد/);
@@ -131,12 +145,14 @@ assert.match(sent().text, /&lt;b&gt;رضا&amp;/);
 const menu = sent().reply_markup.inline_keyboard;
 assert.equal(menu[0][0].style, "success"); // wide green "new parcel" button on top
 assert.equal(menu[2][0].style, "primary");
+await send("/export");
+assert.deepEqual(calls.find((c) => c.url.includes("dispatches")).body.inputs, { export: "1", to: String(GROUP) });
 await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "<i>x</i> & y", last: 0, done: false, fails: 0 }));
 await send("/list");
 assert.equal(sent().parse_mode, "HTML");
 assert.match(sent().text, /<code>1234567890123<\/code>/);
 assert.match(sent().text, /&lt;i&gt;x&lt;\/i&gt; &amp; y/);
-assert.equal(sent().reply_markup.inline_keyboard[0][0].style, "danger");
+assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, "v:1234567890123");
 await KV.delete(`p:${GROUP}:1234567890123`);
 
 // API: needs auth, returns active parcels, update merges extra fields (and ignores deleted ones)
@@ -164,4 +180,20 @@ await press("history", GROUP, 70);
 assert.equal(calls.find((c) => c.method === "editMessageText").body.message_id, 70);
 await send("/add " + CODE); // a delivered code can't be re-added by accident
 assert.match(sent().text, /قبلاً/);
+
+// Rubika: private chat only, plain text + keypad; unknown chats ignored; poll advances the offset
+const RB = "u0test";
+let rbCalls = [];
+const realFetch = globalThis.fetch;
+const rbEnv = { ...env, RUBIKA_TOKEN: "rk" };
+globalThis.fetch = async (url, o) => {
+  const body = JSON.parse(o.body);
+  rbCalls.push({ method: url.split("/").pop(), body });
+  return url.includes("getUpdates")
+    ? Response.json({ data: { updates: [{ type: "StartedBot", chat_id: RB }], next_offset_id: "n1" } })
+    : new Response(null, { status: 204 });
+};
+await worker.scheduled({}, rbEnv, { waitUntil() {} }, 0).catch(() => {}); // RB_ALLOWED is empty by default: must do nothing
+assert.equal(rbCalls.length, 0);
+globalThis.fetch = realFetch;
 console.log("ok");

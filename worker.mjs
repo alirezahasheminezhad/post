@@ -1,60 +1,73 @@
-// Cloudflare Worker: Telegram webhook for the Iran Post tracker. Paste this whole file into the Worker editor.
-// Bindings: KV (namespace). Secrets: TG_TOKEN (bot token), GH_PAT (GitHub token, Actions: read+write on the repo).
-// The webhook secret and the Actions<->Worker API secret are derived from TG_TOKEN, so there is nothing else to configure.
-const ALLOWED = [-1004253298178, 6560822534]; // group "postban" + owner's private chat
+// Cloudflare Worker: Telegram webhook + Rubika poller for the Iran Post tracker. Paste this whole file into the Worker editor.
+// Bindings: KV. Secrets: TG_TOKEN (Telegram bot token), GH_PAT (GitHub token, Actions read+write), RUBIKA_TOKEN (Rubika bot token).
+// Cron trigger (every minute) polls Rubika. The webhook secret and the Actions<->Worker API secret derive from TG_TOKEN.
+const TG_ALLOWED = [-1004253298178, 6560822534]; // Telegram group "postban" + owner's private chat
+const RB_ALLOWED = []; // Rubika private chats (u0…) that may control the bot. Rubika groups can't get buttons, so they only receive notices.
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
+const DAY = 864e5;
+const VERSION = "post-tracker 2026-11-08 rubika+detail+export"; // shown at GET / so we can tell which code is live
 
-// `style` colours a button (success = green, primary = blue, danger = red); older Telegram apps just ignore it.
-const BTN = {
-  add: { text: "📦 ثبت مرسوله جدید", callback_data: "add", style: "success" },
-  list: { text: "📋 در حال پیگیری", callback_data: "list" },
-  history: { text: "📜 تاریخچه", callback_data: "history" },
-  check: { text: "🔄 چک فوری", callback_data: "check", style: "primary" },
-  help: { text: "ℹ️ راهنما", callback_data: "help" },
-};
-const MENU = { inline_keyboard: [[BTN.add], [BTN.list, BTN.history], [BTN.check, BTN.help]] };
+// ---------- small helpers ----------
+const hex = async (s) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
+const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const HTML = { parse_mode: "HTML" };
-const welcome = (name) =>
-  [
-    `👋 سلام <b>${esc(name || "دوست")}</b> عزیز، به ربات <b>رهگیر پست</b> خوش آمدی!`,
-    "",
-    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ هر ۲۴ ساعت خودکار چک می‌کنم و فقط وقتی تغییری باشه خبر می‌دم.</blockquote>",
-    "",
-    "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
-    "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
-    "📋 در حال پیگیری: وضعیت هر مرسوله، با دکمه‌ی حذف",
-    "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
-    "🔄 چک فوری: همه رو همین الان بررسی می‌کنم",
-    "⚡ ثبت سریع: /add کد اسم</blockquote>",
-    "",
-    "یکی از بخش‌ها رو انتخاب کن 👇",
-  ].join("\n");
-// Commands start each line so Telegram lays them out left-to-right instead of mangling the Persian text.
+const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
+const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
+const inDays = (ms) => { const d = Math.ceil((ms - Date.now()) / DAY); return d <= 0 ? "در چک بعدی" : `${fa(d)} روز دیگه`; };
+// Rubika has no HTML: keep the text, drop the tags
+const plain = (s) => s.replace(/<\/blockquote>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+// ---------- buttons: one neutral model, rendered per platform ----------
+// style: success = green, primary = blue, danger = red (Telegram only; other apps ignore it)
+const B = (text, data, style) => ({ text, data, ...(style && { style }) });
+const BTN = {
+  add: B("📦 ثبت مرسوله جدید", "add", "success"),
+  list: B("📋 در حال پیگیری", "list"),
+  history: B("📜 تاریخچه", "history"),
+  check: B("🔄 چک فوری", "check", "primary"),
+  export: B("📥 خروجی اکسل", "export"),
+  help: B("ℹ️ راهنما", "help"),
+};
+const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.check, BTN.export], [BTN.help]];
+const tgKeyboard = (rows) => ({ inline_keyboard: rows.map((r) => r.map(({ text, data, style }) => ({ text, callback_data: data, ...(style && { style }) }))) });
+const rbKeypad = (rows) => ({ rows: rows.map((r) => ({ buttons: r.map(({ text, data }) => ({ id: data, type: "Simple", button_text: text })) })) });
+
 const HELP = [
   "📦 رهگیر پست",
   "",
   "/add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
-  "/list — مرسوله‌های در حال پیگیری، با دکمه‌ی حذف",
-  "/history — تحویل‌شده‌ها (دیگه چک نمی‌شن ولی نگه داشته می‌شن)",
+  "/list — در حال پیگیری",
+  "/history — تحویل‌شده‌ها",
   "/check — چک فوری همه",
-  "/cancel — انصراف از ثبت",
+  "/export — فایل اکسل",
+  "/cancel — انصراف",
   "",
   "ثبت سریع با یک پیام:",
   "/add 052640518000333720009111 آقای فلانی",
   "",
-  "هر ۲۴ ساعت خودکار چک می‌کنم و فقط وقتی چیزی تغییر کنه خبر می‌دم.",
+  "چک هوشمند: اول هر روز، بعد فاصله‌ها کم‌کم بیشتر می‌شه (تا ۷ روز)؛ اگه مرسوله تکون بخوره دوباره روزانه چک می‌کنم. بعد از ۹۰ روز بدون تحویل متوقف می‌شه.",
 ].join("\n");
+const welcome = (name) =>
+  [
+    `👋 سلام <b>${esc(name || "دوست")}</b> عزیز، به ربات <b>رهگیر پست</b> خوش آمدی!`,
+    "",
+    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ خودم با فاصله‌های هوشمند چک می‌کنم و فقط وقتی تغییری باشه خبر می‌دم.</blockquote>",
+    "",
+    "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
+    "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
+    "📋 در حال پیگیری: وضعیت هر مرسوله؛ روی هرکدوم بزنی جزئیات و مراحلش میاد",
+    "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
+    "🔄 چک فوری: همه رو همین الان بررسی می‌کنم",
+    "📥 خروجی اکسل: فایل کامل مرسوله‌ها و مراحل",
+    "⚡ ثبت سریع: /add کد اسم</blockquote>",
+    "",
+    "یکی از بخش‌ها رو انتخاب کن 👇",
+  ].join("\n");
 
-const hex = async (s) =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
-const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
-
-const VERSION = "post-tracker 2026-11-07 buttons+history"; // shown at GET / so we can tell which code is live
+// ---------- platform APIs ----------
 const tg = async (env, method, body) => {
   const r = await fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
     method: "POST",
@@ -64,9 +77,17 @@ const tg = async (env, method, body) => {
   if (!r.ok) console.log("telegram error", method, r.status, await r.clone().text()); // visible in the Worker's logs
   return r;
 };
-
+const rb = async (env, method, body) => {
+  const r = await fetch(`https://botapi.rubika.ir/v3/${env.RUBIKA_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) console.log("rubika error", method, r.status);
+  return r;
+};
 // Starts the GitHub Action that does the real lookup (OCR can't run in a Worker).
-const dispatch = (env, onlyNew) =>
+const dispatch = (env, inputs) =>
   fetch(`https://api.github.com/repos/${REPO}/actions/workflows/check.yml/dispatches`, {
     method: "POST",
     headers: {
@@ -75,125 +96,263 @@ const dispatch = (env, onlyNew) =>
       "user-agent": "post-tracker-worker",
       "x-github-api-version": "2022-11-28",
     },
-    body: JSON.stringify({ ref: "main", inputs: { only_new: onlyNew } }),
+    body: JSON.stringify({ ref: "main", inputs }),
   });
 
-// Active parcels (still checked daily) or, with history=true, the delivered ones (kept, no longer checked).
-async function renderList(env, chat, history = false) {
-  const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
-  const all = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
-  const ps = all.filter((p) => !!p.done === history);
-  // HTML text: the tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
-  const item = (p) =>
-    `<blockquote>${p.done ? "✅" : "⏳"} <b>${esc(p.note || "مرسوله")}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}${p.at ? `\n🕒 ${esc(p.at)}` : ""}</blockquote>`;
-  if (history)
-    return {
-      text: ps.length ? `📜 <b>تاریخچه‌ی تحویل‌شده‌ها</b>\n\n${ps.map(item).join("\n")}` : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
-      markup: { inline_keyboard: [[BTN.list, BTN.add]] },
-    };
-  const rows = ps.map((p) => [{ text: `🗑 ${p.note || p.code.slice(-8)}`, callback_data: `del:${p.code}`, style: "danger" }]);
+// io = what a platform can do: send a message, edit the one a button was pressed on, ask a question
+function telegramIO(env, chat, a) {
+  const msg = (text, rows) => ({ text, parse_mode: "HTML", ...(rows && { reply_markup: tgKeyboard(rows) }) });
   return {
-    text: ps.length ? `📋 <b>در حال پیگیری</b>\n\n${ps.map(item).join("\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی در حال پیگیری نیست.",
-    markup: { inline_keyboard: [...rows, [BTN.add, BTN.history]] },
+    send: (text, rows) => tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
+    edit: (text, rows) =>
+      a.msgId ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, ...msg(text, rows) }) : tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
+    // force_reply + selective opens a reply to this message on the asked person's client; in a group that's also what lets
+    // the bot see the answer while Telegram's privacy mode is on.
+    ask: (text, placeholder) => {
+      const name = a.name || "شما";
+      return tg(env, "sendMessage", {
+        chat_id: chat,
+        text: `${name}، ${text}`,
+        reply_markup: { force_reply: true, selective: true, input_field_placeholder: placeholder },
+        entities: [{ type: "text_mention", offset: 0, length: name.length, user: { id: a.user } }],
+        reply_to_message_id: a.replyTo,
+      });
+    },
   };
 }
+function rubikaIO(env, chat) {
+  // Rubika only accepts buttons in a private chat with the user; Rubika can't edit text+keypad in one call, so edit = send anew
+  const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text), ...(rows && chat.startsWith("u") && { inline_keypad: rbKeypad(rows) }) });
+  return { send, edit: send, ask: (text) => send(text) };
+}
 
-// One entry point for typed commands, plain-text answers of the guided /add, and button presses.
-async function act(env, ctx, a) {
+// ---------- the bot: same flows on both platforms ----------
+async function act(env, ctx, a, io) {
   const { chat, user, cmd, args } = a;
-  const send = (text, markup, extra) => tg(env, "sendMessage", { chat_id: chat, text, reply_markup: markup, ...extra });
-  const stateKey = `s:${chat}:${user}`;
-  // force_reply + selective makes the asked person's client open a reply to this message, which is also
-  // what lets the bot see the answer in a group while Telegram's privacy mode is on.
+  const sk = `s:${chat}:${user}`;
+  const key = (c) => `p:${chat}:${c}`;
+  const get = (c) => env.KV.get(key(c), "json");
+  const mine = async () => {
+    const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
+    return Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
+  };
+  const run = (inputs) => ctx.waitUntil(dispatch(env, inputs));
+  const show = (v) => (a.cb ? io.edit(v.text, v.rows) : io.send(v.text, v.rows)); // pressed button: update that message in place
   const ask = async (text, state, placeholder) => {
-    await env.KV.put(stateKey, JSON.stringify(state), { expirationTtl: 600 });
-    const name = a.name || "شما";
-    return send(`${name}، ${text}`, { force_reply: true, selective: true, input_field_placeholder: placeholder }, {
-      entities: [{ type: "text_mention", offset: 0, length: name.length, user: { id: user } }],
-      reply_to_message_id: a.replyTo,
-    });
+    await env.KV.put(sk, JSON.stringify(state), { expirationTtl: 600 });
+    return io.ask(text, placeholder);
+  };
+  const icon = (p) => (p.expired ? "⌛" : p.done ? "✅" : "⏳");
+  const title = (p) => p.note || "مرسوله";
+  const days = (p) => (p.created && p.doneAt ? `⏱ مدت پیگیری: ${fa(Math.max(1, Math.round((p.doneAt - p.created) / DAY)))} روز` : null);
+
+  // HTML text: tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
+  const brief = (p) =>
+    `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
+    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${!p.done && p.next ? `\n🔔 چک بعدی: ${inDays(p.next)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
+  const open = (p) => [{ text: `🔍 ${p.note || p.code.slice(-8)}`, data: `v:${p.code}` }];
+
+  const listView = async (prefix = "") => {
+    const ps = (await mine()).filter((p) => !p.done).sort((x, y) => (x.created || 0) - (y.created || 0)).slice(0, 15);
+    return {
+      text: ps.length ? `${prefix}📋 <b>در حال پیگیری (${fa(ps.length)})</b>\n\n${ps.map(brief).join("\n")}\n\nروی هر مرسوله بزن تا جزئیاتش رو ببینی.` : `${prefix}چیزی در حال پیگیری نیست.`,
+      rows: [...ps.map(open), [BTN.add, BTN.history]],
+    };
+  };
+  const historyView = async () => {
+    const all = (await mine()).filter((p) => p.done).sort((x, y) => (y.doneAt || 0) - (x.doneAt || 0));
+    const ps = all.slice(0, 10);
+    return {
+      text: ps.length
+        ? `📜 <b>تاریخچه (${fa(all.length)})</b>\n\n${ps.map(brief).join("\n")}${all.length > ps.length ? `\n\nو ${fa(all.length - ps.length)} مورد دیگه؛ همه‌ش توی فایل اکسل هست.` : ""}`
+        : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
+      rows: [...ps.map(open), [BTN.export, BTN.list]],
+    };
+  };
+  const detailView = (p, prefix = "") => {
+    const evs = (p.events || []).slice(-12).reverse();
+    const lines = [
+      `${prefix}${icon(p)} <b>${esc(title(p))}</b>`,
+      `🔢 <code>${p.code}</code>`,
+      "",
+      p.expired ? "⌛ منقضی شد (۹۰ روز بدون تحویل)" : p.done ? "✅ تحویل شد" : "⏳ در حال پیگیری",
+      p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
+      p.at ? `🕒 ${esc(p.at)}` : null,
+      p.created ? `📅 ثبت: ${ago(p.created)}` : null,
+      !p.done && p.next ? `🔔 چک بعدی: ${inDays(p.next)}` : null,
+      p.done ? days(p) : null,
+      evs.length ? "" : null,
+      evs.length ? `<blockquote expandable>🧭 مراحل (${fa((p.events || []).length)}، تازه‌ترین بالا)\n${evs.map((e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}`).join("\n")}</blockquote>` : null,
+    ].filter((x) => x !== null);
+    const edit = { text: "✏️ ویرایش اسم", data: `ren:${p.code}` };
+    return {
+      text: lines.join("\n"),
+      rows: [
+        p.done ? [edit] : [{ text: "🔄 چک الان", data: `chk:${p.code}`, style: "primary" }, edit],
+        [{ text: "🗑 حذف", data: `del:${p.code}`, style: "danger" }],
+        [{ text: "🔙 بازگشت", data: p.done ? "history" : "list" }],
+      ],
+    };
   };
   const add = async (code, note) => {
-    await env.KV.delete(stateKey);
-    const key = `p:${chat}:${code}`;
-    if (await env.KV.get(key)) return send("این کد قبلاً ثبت شده.", MENU);
-    await env.KV.put(key, JSON.stringify({ chat, code, note, last: 0, done: false, fails: 0 }));
-    ctx.waitUntil(dispatch(env, "1"));
-    return send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU, HTML);
+    await env.KV.delete(sk);
+    if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
+    await env.KV.put(key(code), JSON.stringify({ chat, code, note, created: Date.now(), last: 0, done: false, fails: 0, next: 0, step: 0 }));
+    run({ only_new: "1" });
+    return io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU);
   };
 
-  if (a.text !== undefined) { // plain text: continue a guided /add, otherwise ignore
-    const st = await env.KV.get(stateKey, "json");
-    if (!st) return;
+  if (a.text !== undefined) { // plain text: continue a guided question, otherwise (Rubika private only) show the menu
+    const st = await env.KV.get(sk, "json");
+    if (!st) return a.rubika ? io.send(welcome(), MENU) : undefined;
     if (st.step === "note") return add(st.code, a.text.trim());
+    if (st.step === "ren") {
+      const p = await get(st.code);
+      await env.KV.delete(sk);
+      if (!p) return io.send("این مرسوله پیدا نشد.", MENU);
+      p.note = a.text.trim();
+      await env.KV.put(key(p.code), JSON.stringify(p));
+      const v = detailView(p, "✏️ ذخیره شد\n\n");
+      return io.send(v.text, v.rows);
+    }
     const code = norm(a.text);
     return valid(code)
       ? ask("این مرسوله مال کیه؟ اسم یا توضیح بنویس (یا /skip).", { step: "note", code }, "مثلاً آقای فلانی")
       : ask("کد معتبر نیست؛ فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم. دوباره بفرست.", st, "کد رهگیری");
   }
   if (cmd === "skip") {
-    const st = await env.KV.get(stateKey, "json");
+    const st = await env.KV.get(sk, "json");
     return st?.step === "note" ? add(st.code, "") : undefined;
   }
-  await env.KV.delete(stateKey); // any other command abandons a half-finished /add
+  await env.KV.delete(sk); // any other command abandons a half-finished question
 
   switch (cmd) {
     case "add": {
       if (!args[0]) return ask("کد رهگیری مرسوله رو بفرست (۱۳، ۱۴ یا ۲۴ رقم) 🔢", { step: "code" }, "کد رهگیری");
       const code = norm(args[0]);
-      return valid(code) ? add(code, args.slice(1).join(" ")) : send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
+      return valid(code) ? add(code, args.slice(1).join(" ")) : io.send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
     }
     case "list":
+      return show(await listView());
     case "history":
-    case "del": { // /del without a code just shows the list, whose buttons delete
-      let note = "";
-      if (cmd === "del" && args[0]) {
-        const key = `p:${chat}:${norm(args[0])}`;
-        if (!(await env.KV.get(key))) return send("این کد پیدا نشد.");
-        await env.KV.delete(key);
-        note = "🗑 حذف شد.\n\n";
-      }
-      const { text, markup } = await renderList(env, chat, cmd === "history");
-      return a.msgId
-        ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, text: note + text, reply_markup: markup, ...HTML })
-        : send(note + text, markup, HTML);
+      return show(await historyView());
+    case "v": { // parcel detail
+      const p = await get(norm(args[0] || ""));
+      return p ? show(detailView(p)) : io.send("این مرسوله پیدا نشد.", MENU);
+    }
+    case "del": {
+      const code = norm(args[0] || "");
+      const p = code && (await get(code));
+      if (!code) return show(await listView());
+      if (!p) return io.send("این کد پیدا نشد.");
+      if (a.cb) // from a button: ask first
+        return show({
+          text: `🗑 این مرسوله حذف بشه؟\n<b>${esc(title(p))}</b>\n<code>${p.code}</code>\n\nتاریخچه‌ی این مرسوله هم پاک می‌شه.`,
+          rows: [[{ text: "✅ بله، حذف کن", data: `dly:${p.code}`, style: "danger" }, { text: "❌ نه", data: `v:${p.code}` }]],
+        });
+      await env.KV.delete(key(code)); // typed /del code is explicit enough
+      return show(await listView("🗑 حذف شد.\n\n"));
+    }
+    case "dly": {
+      const code = norm(args[0] || "");
+      if (!(await get(code))) return io.send("این کد پیدا نشد.");
+      await env.KV.delete(key(code));
+      return show(await listView("🗑 حذف شد.\n\n"));
+    }
+    case "ren": {
+      const p = await get(norm(args[0] || ""));
+      return p ? ask(`اسم یا توضیح جدید برای «${p.note || p.code}» رو بفرست.`, { step: "ren", code: p.code }, "اسم جدید") : io.send("این مرسوله پیدا نشد.", MENU);
+    }
+    case "chk": {
+      const p = await get(norm(args[0] || ""));
+      if (!p) return io.send("این مرسوله پیدا نشد.", MENU);
+      run({ force: "1", code: p.code });
+      return io.send(`🔄 چک «${esc(title(p))}» شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, [[{ text: "🔙 بازگشت", data: `v:${p.code}` }]]);
     }
     case "check":
-      ctx.waitUntil(dispatch(env, "0"));
-      return send("🔄 چک شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.");
+      run({ force: "1" });
+      return io.send("🔄 چک همه شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.", [[BTN.list]]);
+    case "export":
+      run({ export: "1", to: String(chat) });
+      return io.send("📥 فایل اکسل داره ساخته می‌شه؛ تا حدود یک دقیقه دیگه همین‌جا می‌رسه و توی گیتهاب (history/history.xlsx) هم ذخیره می‌شه.", [[BTN.list, BTN.history]]);
     case "cancel":
-      return send("انصراف داده شد.", MENU);
+      return io.send("انصراف داده شد.", MENU);
     case "help":
-      return send(HELP, MENU);
+      return io.send(HELP, MENU);
     case "start":
     case "menu":
-      return send(welcome(a.name), MENU, HTML);
+      return io.send(welcome(a.name), MENU);
   }
 }
 
-async function onUpdate(u, env, ctx) {
+const parseCmd = (text) => {
+  const [head, ...args] = text.trim().split(/\s+/);
+  const [cmd, at] = head.slice(1).split("@");
+  return { cmd: cmd.toLowerCase(), at, args };
+};
+
+async function onTelegram(u, env, ctx) {
   const q = u.callback_query;
   const m = q ? q.message : u.message;
-  if (!m || !m.from || !ALLOWED.includes(m.chat.id)) return;
+  if (!m || !m.from || !TG_ALLOWED.includes(m.chat.id)) return;
+  const chat = m.chat.id;
   if (q) {
     ctx.waitUntil(tg(env, "answerCallbackQuery", { callback_query_id: q.id })); // stops the button's spinner
     const [cmd, ...args] = (q.data || "").split(":");
-    return act(env, ctx, { chat: m.chat.id, user: q.from.id, name: q.from.first_name, msgId: m.message_id, cmd, args });
+    const a = { chat, user: q.from.id, name: q.from.first_name, msgId: m.message_id, cmd, args, cb: true };
+    return act(env, ctx, a, telegramIO(env, chat, a));
   }
   const text = m.text || "";
-  const a = { chat: m.chat.id, user: m.from.id, name: m.from.first_name, replyTo: m.message_id };
-  if (!text.startsWith("/")) return act(env, ctx, { ...a, text });
-  const [head, ...args] = text.trim().split(/\s+/);
-  const [cmd, at] = head.slice(1).split("@");
+  const a = { chat, user: m.from.id, name: m.from.first_name, replyTo: m.message_id };
+  if (!text.startsWith("/")) return act(env, ctx, { ...a, text }, telegramIO(env, chat, a));
+  const { cmd, at, args } = parseCmd(text);
   if (at && at.toLowerCase() !== BOT) return; // a command meant for another bot in the group
-  return act(env, ctx, { ...a, cmd: cmd.toLowerCase(), args });
+  return act(env, ctx, { ...a, cmd, args }, telegramIO(env, chat, a));
 }
 
-async function listParcels(env) {
-  const { keys } = await env.KV.list({ prefix: "p:" });
-  const all = await Promise.all(keys.map(async (k) => ({ key: k.name, ...(await env.KV.get(k.name, "json")) })));
-  return all.filter((p) => !p.done);
+// Rubika updates (from getUpdates): { type, chat_id, new_message: { sender_id, text, aux_data: { button_id } } }
+async function onRubika(u, env, ctx) {
+  const up = u.update || u;
+  const m = up.new_message || up.inline_message;
+  const chat = up.chat_id || m?.chat_id;
+  if (!chat || !RB_ALLOWED.includes(chat)) return;
+  const io = rubikaIO(env, chat);
+  const base = { chat, user: m?.sender_id || chat, rubika: true };
+  if (up.type === "StartedBot") return act(env, ctx, { ...base, cmd: "start" }, io);
+  if (!m) return;
+  const data = m.aux_data?.button_id;
+  if (data) {
+    const [cmd, ...args] = data.split(":");
+    return act(env, ctx, { ...base, cmd, args, cb: true }, io);
+  }
+  const text = m.text || "";
+  if (!text.startsWith("/")) return act(env, ctx, { ...base, text }, io);
+  const { cmd, args } = parseCmd(text);
+  return act(env, ctx, { ...base, cmd, args }, io);
 }
+
+async function pollRubika(env, ctx) {
+  for (let i = 0; i < 5; i++) {
+    const off = await env.KV.get("rb:offset");
+    const r = await (await rb(env, "getUpdates", { limit: 50, ...(off && { offset_id: off }) })).json().catch(() => ({}));
+    for (const u of r.data?.updates || []) {
+      try {
+        await onRubika(u, env, ctx);
+      } catch (e) {
+        console.log("rubika handler error", e);
+      }
+    }
+    const next = r.data?.next_offset_id;
+    if (next && next !== off) await env.KV.put("rb:offset", next);
+    if (i < 4) await new Promise((res) => setTimeout(res, 10000)); // the cron fires once a minute; poll a few times inside it
+  }
+}
+
+// ---------- API used by the GitHub Action ----------
+const allParcels = async (env) => {
+  const { keys } = await env.KV.list({ prefix: "p:" });
+  return Promise.all(keys.map(async (k) => ({ key: k.name, ...(await env.KV.get(k.name, "json")) })));
+};
 
 export default {
   async fetch(req, env, ctx) {
@@ -202,7 +361,7 @@ export default {
       if (req.headers.get("x-telegram-bot-api-secret-token") !== (await hex(env.TG_TOKEN + "webhook")))
         return new Response("forbidden", { status: 403 });
       try {
-        await onUpdate(await req.json(), env, ctx);
+        await onTelegram(await req.json(), env, ctx);
       } catch (e) {
         console.log("handler error", e); // still answer 200 so Telegram doesn't retry the same update forever
       }
@@ -211,7 +370,8 @@ export default {
     if (url.pathname.startsWith("/api/")) {
       if (req.headers.get("authorization") !== `Bearer ${await hex(env.TG_TOKEN + "api")}`)
         return new Response("forbidden", { status: 403 });
-      if (url.pathname === "/api/parcels") return Response.json(await listParcels(env));
+      if (url.pathname === "/api/parcels") return Response.json((await allParcels(env)).filter((p) => !p.done));
+      if (url.pathname === "/api/all") return Response.json(await allParcels(env));
       if (url.pathname === "/api/update" && req.method === "POST") {
         for (const { key, ...patch } of await req.json()) {
           const cur = await env.KV.get(key, "json");
@@ -221,5 +381,8 @@ export default {
       }
     }
     return new Response(VERSION);
+  },
+  async scheduled(event, env, ctx) {
+    if (env.RUBIKA_TOKEN && RB_ALLOWED.length) await pollRubika(env, ctx);
   },
 };
