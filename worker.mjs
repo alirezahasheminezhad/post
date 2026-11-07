@@ -5,14 +5,32 @@ const ALLOWED = [-1004253298178, 6560822534]; // group "postban" + owner's priva
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 
+// `style` colours a button (success = green, primary = blue, danger = red); older Telegram apps just ignore it.
 const BTN = {
-  add: { text: "➕ ثبت مرسوله", callback_data: "add" },
-  list: { text: "📋 مرسوله‌ها", callback_data: "list" },
+  add: { text: "📦 ثبت مرسوله جدید", callback_data: "add", style: "success" },
+  list: { text: "📋 در حال پیگیری", callback_data: "list" },
   history: { text: "📜 تاریخچه", callback_data: "history" },
-  check: { text: "🔄 چک فوری", callback_data: "check" },
-  help: { text: "❓ راهنما", callback_data: "help" },
+  check: { text: "🔄 چک فوری", callback_data: "check", style: "primary" },
+  help: { text: "ℹ️ راهنما", callback_data: "help" },
 };
-const MENU = { inline_keyboard: [[BTN.add, BTN.list], [BTN.history, BTN.check], [BTN.help]] };
+const MENU = { inline_keyboard: [[BTN.add], [BTN.list, BTN.history], [BTN.check, BTN.help]] };
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const HTML = { parse_mode: "HTML" };
+const welcome = (name) =>
+  [
+    `👋 سلام <b>${esc(name || "دوست")}</b> عزیز، به ربات <b>رهگیر پست</b> خوش آمدی!`,
+    "",
+    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ هر ۲۴ ساعت خودکار چک می‌کنم و فقط وقتی تغییری باشه خبر می‌دم.</blockquote>",
+    "",
+    "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
+    "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
+    "📋 در حال پیگیری: وضعیت هر مرسوله، با دکمه‌ی حذف",
+    "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
+    "🔄 چک فوری: همه رو همین الان بررسی می‌کنم",
+    "⚡ ثبت سریع: /add کد اسم</blockquote>",
+    "",
+    "یکی از بخش‌ها رو انتخاب کن 👇",
+  ].join("\n");
 // Commands start each line so Telegram lays them out left-to-right instead of mangling the Persian text.
 const HELP = [
   "📦 رهگیر پست",
@@ -61,16 +79,17 @@ async function renderList(env, chat, history = false) {
   const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
   const all = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
   const ps = all.filter((p) => !!p.done === history);
+  // HTML text: the tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
   const item = (p) =>
-    `${p.done ? "✅" : "⏳"} ${p.note || "مرسوله"}\n🔢 ${p.code}\n${p.status ? `📍 ${p.status}` : "هنوز استعلام نشده"}${p.at ? `\n🕒 ${p.at}` : ""}`;
+    `<blockquote>${p.done ? "✅" : "⏳"} <b>${esc(p.note || "مرسوله")}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}${p.at ? `\n🕒 ${esc(p.at)}` : ""}</blockquote>`;
   if (history)
     return {
-      text: ps.length ? `📜 تاریخچه‌ی تحویل‌شده‌ها\n\n${ps.map(item).join("\n\n")}` : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
+      text: ps.length ? `📜 <b>تاریخچه‌ی تحویل‌شده‌ها</b>\n\n${ps.map(item).join("\n")}` : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
       markup: { inline_keyboard: [[BTN.list, BTN.add]] },
     };
-  const rows = ps.map((p) => [{ text: `🗑 ${p.note || p.code.slice(-8)}`, callback_data: `del:${p.code}` }]);
+  const rows = ps.map((p) => [{ text: `🗑 ${p.note || p.code.slice(-8)}`, callback_data: `del:${p.code}`, style: "danger" }]);
   return {
-    text: ps.length ? `📋 در حال پیگیری\n\n${ps.map(item).join("\n\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی در حال پیگیری نیست.",
+    text: ps.length ? `📋 <b>در حال پیگیری</b>\n\n${ps.map(item).join("\n")}\n\nبرای حذف روی 🗑 بزن.` : "چیزی در حال پیگیری نیست.",
     markup: { inline_keyboard: [...rows, [BTN.add, BTN.history]] },
   };
 }
@@ -96,7 +115,7 @@ async function act(env, ctx, a) {
     if (await env.KV.get(key)) return send("این کد قبلاً ثبت شده.", MENU);
     await env.KV.put(key, JSON.stringify({ chat, code, note, last: 0, done: false, fails: 0 }));
     ctx.waitUntil(dispatch(env, "1"));
-    return send(`✅ ثبت شد\n👤 ${note || "—"}\n🔢 ${code}\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU);
+    return send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU, HTML);
   };
 
   if (a.text !== undefined) { // plain text: continue a guided /add, otherwise ignore
@@ -132,8 +151,8 @@ async function act(env, ctx, a) {
       }
       const { text, markup } = await renderList(env, chat, cmd === "history");
       return a.msgId
-        ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, text: note + text, reply_markup: markup })
-        : send(note + text, markup);
+        ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, text: note + text, reply_markup: markup, ...HTML })
+        : send(note + text, markup, HTML);
     }
     case "check":
       ctx.waitUntil(dispatch(env, "0"));
@@ -144,7 +163,7 @@ async function act(env, ctx, a) {
       return send(HELP, MENU);
     case "start":
     case "menu":
-      return send("📦 رهگیر پست؛ یکی رو انتخاب کن 👇", MENU);
+      return send(welcome(a.name), MENU, HTML);
   }
 }
 

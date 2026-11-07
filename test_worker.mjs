@@ -119,6 +119,23 @@ assert.equal(sent().reply_markup.force_reply, true);
 assert.equal(sent().reply_to_message_id, undefined);
 assert.equal(sent().entities[0].length, "علی".length);
 
+// look: welcome is HTML with a quote + expandable quote and escapes the name; coloured buttons; user text is escaped in lists
+await post({ message: { message_id: 52, chat: { id: GROUP }, from: { id: 9, first_name: "<b>رضا&" }, text: "/start" } });
+assert.equal(sent().parse_mode, "HTML");
+assert.match(sent().text, /<blockquote>/);
+assert.match(sent().text, /<blockquote expandable>/);
+assert.match(sent().text, /&lt;b&gt;رضا&amp;/);
+const menu = sent().reply_markup.inline_keyboard;
+assert.equal(menu[0][0].style, "success"); // wide green "new parcel" button on top
+assert.equal(menu[2][0].style, "primary");
+await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "<i>x</i> & y", last: 0, done: false, fails: 0 }));
+await send("/list");
+assert.equal(sent().parse_mode, "HTML");
+assert.match(sent().text, /<code>1234567890123<\/code>/);
+assert.match(sent().text, /&lt;i&gt;x&lt;\/i&gt; &amp; y/);
+assert.equal(sent().reply_markup.inline_keyboard[0][0].style, "danger");
+await KV.delete(`p:${GROUP}:1234567890123`);
+
 // API: needs auth, returns active parcels, update merges extra fields (and ignores deleted ones)
 assert.equal((await worker.fetch(new Request("https://w/api/parcels"), env)).status, 403);
 const parcels = await (await worker.fetch(new Request("https://w/api/parcels", { headers: API }), env)).json();
