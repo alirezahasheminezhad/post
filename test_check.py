@@ -37,22 +37,21 @@ try:
 except RuntimeError as e:
     assert "500" in str(e) and "Read timed out" in str(e), e
 
-# scheduling: daily at first, gaps grow x1.5 (cap 7d), movement resets, delivery stops, 90 days expires
-D = 86400
+# schedule: delivered gets doneAt once; 90 days without delivery expires; otherwise untouched (checked every day)
 q = {"done": False, "created": 0}
-check.schedule(q, [], now=1000)
-assert q["step"] == 1 and q["next"] == int((1000 + D - 3 * 3600) * 1000)
-for _ in range(10):
-    check.schedule(q, [], now=1000)
-assert q["next"] == int((1000 + 7 * D - 3 * 3600) * 1000)  # capped
-check.schedule(q, [1], now=1000)
-assert q["step"] == 0
+check.schedule(q, now=1000)
+assert not q["done"] and "next" not in q
 d = {"done": True, "created": 5}
-check.schedule(d, [1], now=2000)
-assert d["next"] == 0 and d["doneAt"] == 2000000
+check.schedule(d, now=2000)
+assert d["doneAt"] == 2000000
 x = {"done": False, "created": 0}
-check.schedule(x, [], now=100 * D)
+check.schedule(x, now=100 * 86400)
 assert x["done"] and x["expired"] and x["doneAt"]
+
+# daily summary
+s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
+assert "در راه: 1" in s and "احمد: در راه (d t)" in s and "✅ 2: تحویل" in s
+assert "نیست" in check.summary([], [])
 
 # excel export: two sheets, timeline rows
 import os, tempfile

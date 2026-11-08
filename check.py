@@ -20,15 +20,22 @@ ICONS = (("تحویل گیرنده", "✅"), ("نامه رسان", "🛵"), ("ت
 RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digits laid out right-to-left
 
 
+def rubika(chat, text):
+    try:
+        r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30)
+        print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])
+    except Exception as e:  # not repr(e): requests errors embed the URL, which contains the token
+        print("rubika send failed:", type(e).__name__)
+
+
 def say(chat, text):
-    """Send to the Telegram chat and mirror to the Rubika group (when configured). Rubika never breaks the run."""
-    requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30).raise_for_status()
-    if RUBIKA_TOKEN and RUBIKA_CHAT:
-        try:
-            r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": RUBIKA_CHAT, "text": text[:4000]}, timeout=30)
-            print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])
-        except Exception as e:  # not repr(e): requests errors embed the URL, which contains the token
-            print("rubika send failed:", type(e).__name__)
+    """Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only. Rubika never breaks the run."""
+    if str(chat).lstrip("-").isdigit():
+        requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30).raise_for_status()
+        if RUBIKA_TOKEN and RUBIKA_CHAT:
+            rubika(RUBIKA_CHAT, text)
+    elif RUBIKA_TOKEN:
+        rubika(chat, text)
 
 
 def fmt(p, new):
@@ -62,24 +69,30 @@ def refresh(p):
     return new
 
 
-def schedule(p, new, now=None):
-    """Growing gaps: daily at first, x1.5 after every unchanged check (cap 7 days); movement resets to daily.
-    Delivered parcels stop; parcels older than 90 days without delivery expire. Gaps are 3h short so the daily cron always catches them."""
+def schedule(p, now=None):
+    """Every active parcel is checked on every daily run. Delivered parcels stop; 90 days without delivery expires."""
     now = now or time.time()
     ms = int(now * 1000)
     p.setdefault("created", ms)
     if p["done"]:
         p["doneAt"] = p.get("doneAt") or ms
-        p["next"] = 0
-        return
-    p["step"] = 0 if new else p.get("step", 0) + 1
-    if now - p["created"] / 1000 > MAX_AGE:
+    elif now - p["created"] / 1000 > MAX_AGE:
         p["done"] = p["expired"] = True
         p["doneAt"] = ms
-        p["next"] = 0
-        return
-    days = min(7, max(1, round(1.5 ** (p["step"] - 1))))
-    p["next"] = int((now + days * DAY - 3 * 3600) * 1000)
+
+
+def summary(ps, changed):
+    """One daily overview per chat: every parcel still travelling, what was delivered/expired today."""
+    ok = [p for p in ps if not p["done"]]
+    gone = [p for p in ps if p["done"]]
+    lines = [f"📊 گزارش روزانه", f"⏳ در راه: {len(ok)}   🔔 تغییر امروز: {len(changed)}   ✅ تحویل/پایان: {len(gone)}", ""]
+    for p in ok:
+        lines.append(f"▫️ {p['note'] or p['code']}: {p.get('status') or 'هنوز استعلام نشده'}" + (f" ({p['at']})" if p.get("at") else ""))
+    for p in gone:
+        lines.append(f"{'⌛' if p.get('expired') else '✅'} {p['note'] or p['code']}: {p.get('status') or '—'}")
+    if not ps:
+        lines.append("مرسوله‌ای در حال پیگیری نیست.")
+    return "\n".join(RLM + l if l else l for l in lines)
 
 
 def export(parcels, path="history/history.xlsx"):
@@ -122,17 +135,15 @@ def send_file(to, path, caption):
 def main():
     env = os.environ.get
     only_new, force, code = env("ONLY_NEW") == "1", env("FORCE") == "1", env("CODE", "")
-    now = time.time() * 1000
+    report = env("REPORT") == "1" or env("EVENT") == "schedule"  # the daily run and the 📊 button both end with a summary
+    force = force or env("REPORT") == "1"
     parcels = requests.get(f"{WORKER}/api/parcels", headers=AUTH, timeout=30).json()
     print(len(parcels), "active parcels, only_new =", only_new, "force =", force, "code =", code or "-")
-    updates, finished = [], False
+    updates, finished, changed, seen = [], False, [], []
     for p in parcels:
         if code and p["code"] != code:
             continue
         if only_new and p["last"]:
-            continue
-        if not (only_new or force or code) and p.get("next", 0) > now:
-            print(p["code"], "not due until", p["next"])
             continue
         try:
             new = refresh(p)
@@ -142,7 +153,9 @@ def main():
             if p["fails"] == 3:  # tell once, not every run
                 say(p["chat"], f"⚠️ استعلام {p['code']} {p['note']} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:
-            schedule(p, new)
+            schedule(p)
+            if new:
+                changed.append(p)
             if new:
                 say(p["chat"], fmt(p, new))
             elif p.get("expired"):
@@ -150,10 +163,15 @@ def main():
             elif only_new:
                 say(p["chat"], f"{RLM}📦 {p['note'] or 'مرسوله'}\n{RLM}🔢 {p['code']}\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
             finished = finished or p["done"]
-        print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"], "next", p.get("next"))
-        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "next", "step", "created", "doneAt", "expired") if k in p})
+        seen.append(p)
+        print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
+        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "created", "doneAt", "expired") if k in p})
     if updates:
         requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
+    if report:
+        for chat in sorted({p["chat"] for p in seen}, key=str):
+            if not env("TO") or str(chat) == env("TO"):
+                say(chat, summary([p for p in seen if p["chat"] == chat], [p for p in changed if p["chat"] == chat]))
     if finished or env("EXPORT") == "1":  # refresh the downloadable history whenever something was delivered
         path = export(requests.get(f"{WORKER}/api/all", headers=AUTH, timeout=30).json())
         print("exported", path)

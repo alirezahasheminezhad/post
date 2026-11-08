@@ -16,7 +16,6 @@ const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
-const inDays = (ms) => { const d = Math.ceil((ms - Date.now()) / DAY); return d <= 0 ? "در چک بعدی" : `${fa(d)} روز دیگه`; };
 // Rubika has no HTML: keep the text, drop the tags
 const plain = (s) => s.replace(/<\/blockquote>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
@@ -28,10 +27,11 @@ const BTN = {
   list: B("📋 در حال پیگیری", "list"),
   history: B("📜 تاریخچه", "history"),
   check: B("🔄 چک فوری", "check", "primary"),
+  report: B("📊 گزارش امروز", "report", "primary"),
   export: B("📥 خروجی اکسل", "export"),
   help: B("ℹ️ راهنما", "help"),
 };
-const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.check, BTN.export], [BTN.help]];
+const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.report, BTN.check], [BTN.export, BTN.help]];
 const tgKeyboard = (rows) => ({ inline_keyboard: rows.map((r) => r.map(({ text, data, style }) => ({ text, callback_data: data, ...(style && { style }) }))) });
 const rbKeypad = (rows) => ({ rows: rows.map((r) => ({ buttons: r.map(({ text, data }) => ({ id: data, type: "Simple", button_text: text })) })) });
 
@@ -41,6 +41,7 @@ const HELP = [
   "/add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
   "/list — در حال پیگیری",
   "/history — تحویل‌شده‌ها",
+  "/report — چک همه + گزارش خلاصه",
   "/check — چک فوری همه",
   "/export — فایل اکسل",
   "/cancel — انصراف",
@@ -48,7 +49,7 @@ const HELP = [
   "ثبت سریع با یک پیام:",
   "/add 052640518000333720009111 آقای فلانی",
   "",
-  "چک هوشمند: اول هر روز، بعد فاصله‌ها کم‌کم بیشتر می‌شه (تا ۷ روز)؛ اگه مرسوله تکون بخوره دوباره روزانه چک می‌کنم. بعد از ۹۰ روز بدون تحویل متوقف می‌شه.",
+  "هر روز ساعت ۸:۳۰ همه‌ی مرسوله‌های در راه چک می‌شن و یه گزارش خلاصه می‌رسه. تحویل‌شده‌ها یک بار خبر داده می‌شن و بعد فقط توی تاریخچه می‌مونن. بعد از ۹۰ روز بدون تحویل پیگیری متوقف می‌شه.",
 ].join("\n");
 const welcome = (name) =>
   [
@@ -58,7 +59,7 @@ const welcome = (name) =>
     "",
     "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
     "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
-    "📋 در حال پیگیری: وضعیت هر مرسوله؛ روی هرکدوم بزنی جزئیات و مراحلش میاد",
+    "📊 گزارش امروز: چک همه + خلاصه‌ی وضعیت\n📋 در حال پیگیری: وضعیت هر مرسوله؛ روی هرکدوم بزنی جزئیات و مراحلش میاد",
     "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
     "🔄 چک فوری: همه رو همین الان بررسی می‌کنم",
     "📥 خروجی اکسل: فایل کامل مرسوله‌ها و مراحل",
@@ -149,7 +150,7 @@ async function act(env, ctx, a, io) {
   // HTML text: tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
   const brief = (p) =>
     `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
-    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${!p.done && p.next ? `\n🔔 چک بعدی: ${inDays(p.next)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
+    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
   const open = (p) => [{ text: `🔍 ${p.note || p.code.slice(-8)}`, data: `v:${p.code}` }];
 
   const listView = async (prefix = "") => {
@@ -179,7 +180,6 @@ async function act(env, ctx, a, io) {
       p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
       p.at ? `🕒 ${esc(p.at)}` : null,
       p.created ? `📅 ثبت: ${ago(p.created)}` : null,
-      !p.done && p.next ? `🔔 چک بعدی: ${inDays(p.next)}` : null,
       p.done ? days(p) : null,
       evs.length ? "" : null,
       evs.length ? `<blockquote expandable>🧭 مراحل (${fa((p.events || []).length)}، تازه‌ترین بالا)\n${evs.map((e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}`).join("\n")}</blockquote>` : null,
@@ -197,7 +197,7 @@ async function act(env, ctx, a, io) {
   const add = async (code, note) => {
     await env.KV.delete(sk);
     if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
-    await env.KV.put(key(code), JSON.stringify({ chat, code, note, created: Date.now(), last: 0, done: false, fails: 0, next: 0, step: 0 }));
+    await env.KV.put(key(code), JSON.stringify({ chat, code, note, created: Date.now(), last: 0, done: false, fails: 0 }));
     run({ only_new: "1" });
     return io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU);
   };
@@ -269,6 +269,9 @@ async function act(env, ctx, a, io) {
       run({ force: "1", code: p.code });
       return io.send(`🔄 چک «${esc(title(p))}» شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, [[{ text: "🔙 بازگشت", data: `v:${p.code}` }]]);
     }
+    case "report":
+      run({ report: "1", to: String(chat) });
+      return io.send("📊 چک همه شروع شد؛ گزارش تا حدود یک دقیقه دیگه می‌رسه.", [[BTN.list]]);
     case "check":
       run({ force: "1" });
       return io.send("🔄 چک همه شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.", [[BTN.list]]);

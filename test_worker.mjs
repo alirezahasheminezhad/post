@@ -54,7 +54,7 @@ assert.equal(calls.length, 0);
 await send("/add@posttrackerkalandar_bot ۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱ آقای علی");
 const rec = await KV.get(KEY, "json");
 assert.ok(rec.created > 0);
-assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, last: 0, done: false, fails: 0, next: 0, step: 0 });
+assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, last: 0, done: false, fails: 0 });
 assert.match(sent().text, /ثبت شد/);
 assert.ok(sent().reply_markup.inline_keyboard.length >= 2);
 assert.equal(dispatched(), "1");
@@ -145,6 +145,8 @@ assert.match(sent().text, /&lt;b&gt;رضا&amp;/);
 const menu = sent().reply_markup.inline_keyboard;
 assert.equal(menu[0][0].style, "success"); // wide green "new parcel" button on top
 assert.equal(menu[2][0].style, "primary");
+await send("/report");
+assert.deepEqual(calls.find((c) => c.url.includes("dispatches")).body.inputs, { report: "1", to: String(GROUP) });
 await send("/export");
 assert.deepEqual(calls.find((c) => c.url.includes("dispatches")).body.inputs, { export: "1", to: String(GROUP) });
 await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "<i>x</i> & y", last: 0, done: false, fails: 0 }));

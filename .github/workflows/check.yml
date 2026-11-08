@@ -7,6 +7,7 @@ on:
       only_new: { description: "1 = only parcels never looked up yet", default: "0" }
       force: { description: "1 = check every active parcel now, ignoring its schedule", default: "0" }
       code: { description: "check only this tracking code (ignores its schedule)", default: "" }
+      report: { description: "1 = check everything now and send the daily summary to `to`", default: "0" }
       export: { description: "1 = build the Excel and send it to `to`", default: "0" }
       to: { description: "chat to send the Excel to", default: "" }
 concurrency: check
@@ -26,6 +27,8 @@ jobs:
           ONLY_NEW: ${{ inputs.only_new }}
           FORCE: ${{ inputs.force }}
           CODE: ${{ inputs.code }}
+          REPORT: ${{ inputs.report }}
+          EVENT: ${{ github.event_name }}
           EXPORT: ${{ inputs.export }}
           TO: ${{ inputs.to }}
           RUBIKA_TOKEN: ${{ secrets.RUBIKA_TOKEN }}
