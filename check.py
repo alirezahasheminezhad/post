@@ -211,14 +211,26 @@ class Progress:
             self.edit(text)
 
 
+def outcome(n, changed, failed, export=False):
+    """Final text of the progress message: always say what happened, even when nothing did."""
+    if export:
+        return "✅ <b>فایل اکسل ساخته و فرستاده شد.</b>"
+    if n == 0:
+        return "ℹ️ <b>مرسوله‌ای برای چک نبود.</b>"
+    if failed == n:
+        return "⚠️ <b>چک انجام نشد؛</b> سرویس رهگیری جواب نداد. چند دقیقه بعد دوباره امتحان کن."
+    t = f"✅ <b>{n} مرسوله چک شد</b> — " + (f"{changed} مورد تغییر داشت (پیام‌ها پایین‌ترن 👇)" if changed else "تغییر تازه‌ای نبود.")
+    return t + (f"\n⚠️ {failed} مورد ناموفق بود؛ فردا دوباره چک می‌شه." if failed else "")
+
+
 def main():
     pr = Progress(os.environ.get("PROG", ""), os.environ.get("T0", ""))
     try:
-        run()
+        n, changed, failed = run()
     except Exception:
-        pr.finish("⚠️ <b>انجام نشد</b>؛ سرویس رهگیری جواب نداد. فردا دوباره امتحان می‌شه یا یک بار دیگه دکمه رو بزن.")
+        pr.finish("⚠️ <b>انجام نشد</b>؛ سرویس رهگیری جواب نداد. چند دقیقه بعد دوباره امتحان کن.")
         raise
-    pr.finish("✅ <b>انجام شد</b>" + ("؛ نتیجه پایین‌تره 👇" if os.environ.get("ONLY_NEW") != "1" else ""))
+    pr.finish(outcome(n, changed, failed, os.environ.get("EXPORT") == "1"))
 
 
 def run():
@@ -228,7 +240,7 @@ def run():
     force = force or env("REPORT") == "1"
     parcels = requests.get(f"{WORKER}/api/parcels", headers=AUTH, timeout=30).json()
     print(len(parcels), "active parcels, only_new =", only_new, "force =", force, "code =", code or "-")
-    updates, finished, changed, seen = [], False, [], []
+    updates, finished, changed, seen, failed = [], False, [], [], 0
     for p in parcels:
         if code and p["code"] != code:
             continue
@@ -239,6 +251,7 @@ def run():
         except Exception as e:
             print(p["code"], "lookup failed:", repr(e))
             p["fails"] += 1
+            failed += 1
             if p["fails"] == 3:  # tell once, not every run
                 say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:
@@ -266,6 +279,7 @@ def run():
         print("exported", path)
         if env("EXPORT") == "1" and env("TO"):
             send_file(env("TO"), path, "📥 خروجی اکسل مرسوله‌ها")
+    return len(seen), len(changed), failed
 
 
 if __name__ == "__main__":

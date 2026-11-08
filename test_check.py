@@ -78,6 +78,12 @@ pr.finish("✅ done")
 assert posts[-1][0] == "editMessageText" and posts[-1][1]["message_id"] == 77 and posts[-1][1]["text"] == "✅ done"
 assert not check.Progress("", "").ok
 
+# final progress text always says something
+assert "نبود" in check.outcome(0, 0, 0)
+assert "تغییر تازه‌ای نبود" in check.outcome(3, 0, 0)
+assert "2 مورد تغییر" in check.outcome(3, 2, 0) and "ناموفق" in check.outcome(3, 2, 1)
+assert "انجام نشد" in check.outcome(2, 0, 2) and "اکسل" in check.outcome(1, 0, 0, export=True)
+
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
 assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s

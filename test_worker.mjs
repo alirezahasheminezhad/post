@@ -197,11 +197,20 @@ assert.match(sent().text, /قبلاً/);
 {
   const f = globalThis.fetch;
   globalThis.fetch = async (url, o) => (calls.push({ url, method: url.split("/").pop(), body: JSON.parse(o.body) }), url.includes("sendMessage") ? Response.json({ result: { message_id: 321 } }) : new Response(null, { status: 204 }));
+  await send("/report"); // nothing active (the only parcel is delivered): answers at once instead of staying silent
+  assert.match(sent().text, /مرسوله‌ای در حال پیگیری نیست/);
+  assert.equal(calls.some((c) => c.url.includes("dispatches")), false);
+  await send("/check");
+  assert.match(sent().text, /چیزی برای چک/);
+  await send("/skip");
+  assert.match(sent().text, /سؤالی باز نیست/);
+  await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "x", last: 0, done: false, fails: 0 }));
   await send("/report");
   const inp = calls.find((c) => c.url.includes("dispatches")).body.inputs;
   assert.equal(inp.prog, `tg:${GROUP}:321`);
   assert.ok(Number(inp.t0) > 0);
   assert.match(calls[0].body.text, /▱▱▱▱▱▱▱▱▱▱/);
+  await KV.delete(`p:${GROUP}:1234567890123`);
   globalThis.fetch = f;
 }
 

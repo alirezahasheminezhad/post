@@ -32,6 +32,7 @@ const BTN = {
   export: B("📥 خروجی اکسل", "export"),
   help: B("ℹ️ راهنما", "help"),
 };
+const NONE = "📭 الان مرسوله‌ای در حال پیگیری نیست؛ چیزی برای چک کردن ندارم.\nبرای شروع یک مرسوله ثبت کن 👇";
 const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.report, BTN.check], [BTN.export, BTN.help]];
 const tgKeyboard = (rows) => ({ inline_keyboard: rows.map((r) => r.map(({ text, data, style }) => ({ text, callback_data: data, ...(style && { style }) }))) });
 const rbKeypad = (rows) => ({ rows: rows.map((r) => ({ buttons: r.map(({ text, data }) => ({ id: data, type: "Simple", button_text: text })) })) });
@@ -150,6 +151,7 @@ async function act(env, ctx, a, io) {
   const run = (inputs) => ctx.waitUntil(dispatch(env, inputs));
   // slow job: show a progress message first; the Action animates it from t0 and turns it into the final status
   const BAR0 = "▱▱▱▱▱▱▱▱▱▱ ۰٪";
+  const active = async () => (await mine()).filter((p) => !p.done).length;
   const go = async (inputs, text) => {
     const prog = await io.start(`${text}\n\n${BAR0}`);
     run({ ...inputs, ...(prog && { prog, t0: String(Date.now()) }) });
@@ -239,7 +241,7 @@ async function act(env, ctx, a, io) {
   }
   if (cmd === "skip") {
     const st = await env.KV.get(sk, "json");
-    return st?.step === "note" ? add(st.code, "") : undefined;
+    return st?.step === "note" ? add(st.code, "") : io.send("الان سؤالی باز نیست که رد بشه.", MENU);
   }
   await env.KV.delete(sk); // any other command abandons a half-finished question
 
@@ -286,10 +288,13 @@ async function act(env, ctx, a, io) {
       return go({ force: "1", code: p.code }, `🔄 در حال چک «${esc(title(p))}»…`);
     }
     case "report":
+      if (!(await active())) return io.send(NONE, [[BTN.add, BTN.history]]);
       return go({ report: "1", to: String(chat) }, "📊 در حال چک همه و ساخت گزارش…");
     case "check":
+      if (!(await active())) return io.send(NONE, [[BTN.add, BTN.history]]);
       return go({ force: "1" }, "🔄 در حال چک همه‌ی مرسوله‌ها…");
     case "export":
+      if (!(await mine()).length) return io.send("هنوز مرسوله‌ای ثبت نشده؛ برای خروجی اکسل اول یکی ثبت کن.", [[BTN.add]]);
       return go({ export: "1", to: String(chat) }, "📥 در حال ساخت فایل اکسل…");
     case "cancel":
       return io.send("انصراف داده شد.", MENU);
