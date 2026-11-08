@@ -67,6 +67,17 @@ check.rubika("g0grp", "<b>x</b>")
 check.rubika("b0priv", "<b>x</b>")
 assert sent[0]["text"].startswith("x") and "rubika.ir/postbanrobot" in sent[0]["text"] and sent[1]["text"] == "x"
 
+# progress bar + message editing
+assert check.bar(0) == "▱▱▱▱▱▱▱▱▱▱ ۰٪" and check.bar(0.5) == "▰▰▰▰▰▱▱▱▱▱ ۵۰٪"
+posts = []
+check.requests.post = lambda url, json=None, **kw: posts.append((url.split("/")[-1], json)) or type("R", (), {"status_code": 200})()
+check.TG = "T"
+pr = check.Progress("tg:5:77", "0")
+assert pr.ok and pr.chat == "5" and pr.id == "77"
+pr.finish("✅ done")
+assert posts[-1][0] == "editMessageText" and posts[-1][1]["message_id"] == 77 and posts[-1][1]["text"] == "✅ done"
+assert not check.Progress("", "").ok
+
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
 assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s

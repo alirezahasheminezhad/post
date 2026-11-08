@@ -193,6 +193,18 @@ assert.equal(calls.find((c) => c.method === "editMessageText").body.message_id, 
 await send("/add " + CODE); // a delivered code can't be re-added by accident
 assert.match(sent().text, /قبلاً/);
 
+// progress: the pressed button posts a progress message and hands its reference + start time to the Action
+{
+  const f = globalThis.fetch;
+  globalThis.fetch = async (url, o) => (calls.push({ url, method: url.split("/").pop(), body: JSON.parse(o.body) }), url.includes("sendMessage") ? Response.json({ result: { message_id: 321 } }) : new Response(null, { status: 204 }));
+  await send("/report");
+  const inp = calls.find((c) => c.url.includes("dispatches")).body.inputs;
+  assert.equal(inp.prog, `tg:${GROUP}:321`);
+  assert.ok(Number(inp.t0) > 0);
+  assert.match(calls[0].body.text, /▱▱▱▱▱▱▱▱▱▱/);
+  globalThis.fetch = f;
+}
+
 // Rubika: poll getUpdates, private chat gets text + keypad, unknown chat ignored, offset saved
 const RB = "b0GAGGd0BQTF099f2100cec101a368cf";
 const rbCalls = [];

@@ -9,6 +9,8 @@ on:
       code: { description: "check only this tracking code (ignores its schedule)", default: "" }
       report: { description: "1 = check everything now and send the daily summary to `to`", default: "0" }
       export: { description: "1 = build the Excel and send it to `to`", default: "0" }
+      prog: { description: "progress message to animate (set by the Worker)", default: "" }
+      t0: { description: "when the command was pressed (ms, set by the Worker)", default: "" }
       to: { description: "chat to send the Excel to", default: "" }
 concurrency: check
 permissions: { contents: write }
@@ -29,6 +31,8 @@ jobs:
           CODE: ${{ inputs.code }}
           REPORT: ${{ inputs.report }}
           EVENT: ${{ github.event_name }}
+          PROG: ${{ inputs.prog }}
+          T0: ${{ inputs.t0 }}
           EXPORT: ${{ inputs.export }}
           TO: ${{ inputs.to }}
           RUBIKA_TOKEN: ${{ secrets.RUBIKA_TOKEN }}

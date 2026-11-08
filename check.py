@@ -4,6 +4,7 @@ import hashlib
 import html
 import os
 import re
+import threading
 import time
 
 import requests
@@ -166,7 +167,61 @@ def send_file(to, path, caption):
         requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": to, "text": caption + "\nhttps://github.com/alirezahasheminezhad/post/blob/main/" + path}, timeout=30)
 
 
+ETA = 60  # seconds the progress bar takes to fill; the Worker passes t0 (ms) so queue time counts
+
+
+def bar(f):
+    n = round(f * 10)
+    return "▰" * n + "▱" * (10 - n) + " " + str(round(f * 100)).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")) + "٪"
+
+
+class Progress:
+    """Edits the message the bot posted when the command was pressed: bar fills by elapsed time, then shows the result."""
+
+    def __init__(self, ref, t0):
+        self.ok = bool(ref)
+        if self.ok:
+            self.kind, self.chat, self.id = ref.split(":", 2)
+            self.t0 = int(t0 or time.time() * 1000) / 1000
+            self.stop = threading.Event()
+            self.last = ""
+            threading.Thread(target=self.loop, daemon=True).start()
+
+    def edit(self, text):
+        if text == self.last:
+            return
+        self.last = text
+        try:
+            if self.kind == "tg":
+                r = requests.post(f"https://api.telegram.org/bot{TG}/editMessageText", json={"chat_id": int(self.chat), "message_id": int(self.id), "text": text, "parse_mode": "HTML"}, timeout=20)
+            else:
+                r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/editMessageText", json={"chat_id": self.chat, "message_id": self.id, "text": html.unescape(re.sub(r"<[^>]+>", "", text))}, timeout=20)
+            print("progress edit:", r.status_code)
+        except Exception as e:
+            print("progress edit failed:", type(e).__name__)
+
+    def loop(self):
+        while not self.stop.wait(4):
+            self.edit(f"⏳ <b>در حال انجام…</b>\n\n{bar(min(0.95, (time.time() - self.t0) / ETA))}")
+
+    def finish(self, text):
+        if self.ok:
+            self.stop.set()
+            time.sleep(0.2)
+            self.edit(text)
+
+
 def main():
+    pr = Progress(os.environ.get("PROG", ""), os.environ.get("T0", ""))
+    try:
+        run()
+    except Exception:
+        pr.finish("⚠️ <b>انجام نشد</b>؛ سرویس رهگیری جواب نداد. فردا دوباره امتحان می‌شه یا یک بار دیگه دکمه رو بزن.")
+        raise
+    pr.finish("✅ <b>انجام شد</b>" + ("؛ نتیجه پایین‌تره 👇" if os.environ.get("ONLY_NEW") != "1" else ""))
+
+
+def run():
     env = os.environ.get
     only_new, force, code = env("ONLY_NEW") == "1", env("FORCE") == "1", env("CODE", "")
     report = env("REPORT") == "1" or env("EVENT") == "schedule"  # the daily run and the 📊 button both end with a summary

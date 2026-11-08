@@ -106,6 +106,11 @@ function telegramIO(env, chat, a) {
   const msg = (text, rows) => ({ text, parse_mode: "HTML", ...(rows && { reply_markup: tgKeyboard(rows) }) });
   return {
     send: (text, rows) => tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
+    // progress message: returns a reference the Action uses to keep editing it ("" if Telegram gave no id)
+    start: async (text) => {
+      const id = await (await tg(env, "sendMessage", { chat_id: chat, ...msg(text) })).json().then((j) => j.result?.message_id, () => 0);
+      return id ? `tg:${chat}:${id}` : "";
+    },
     edit: (text, rows) =>
       a.msgId ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, ...msg(text, rows) }) : tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
     // force_reply + selective opens a reply to this message on the asked person's client; in a group that's also what lets
@@ -125,7 +130,11 @@ function telegramIO(env, chat, a) {
 function rubikaIO(env, chat) {
   // Rubika only accepts buttons in a private chat with the user; Rubika can't edit text+keypad in one call, so edit = send anew
   const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text), ...(rows && !chat.startsWith("g") && { inline_keypad: rbKeypad(rows) }) });
-  return { send, edit: send, ask: (text) => send(text) };
+  const start = async (text) => {
+    const id = await (await send(text)).json().then((j) => j.data?.message_id, () => 0);
+    return id ? `rb:${chat}:${id}` : "";
+  };
+  return { send, edit: send, start, ask: (text) => send(text) };
 }
 
 // ---------- the bot: same flows on both platforms ----------
@@ -139,6 +148,12 @@ async function act(env, ctx, a, io) {
     return Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
   };
   const run = (inputs) => ctx.waitUntil(dispatch(env, inputs));
+  // slow job: show a progress message first; the Action animates it from t0 and turns it into the final status
+  const BAR0 = "▱▱▱▱▱▱▱▱▱▱ ۰٪";
+  const go = async (inputs, text) => {
+    const prog = await io.start(`${text}\n\n${BAR0}`);
+    run({ ...inputs, ...(prog && { prog, t0: String(Date.now()) }) });
+  };
   const show = (v) => (a.cb ? io.edit(v.text, v.rows) : io.send(v.text, v.rows)); // pressed button: update that message in place
   const ask = async (text, state, placeholder) => {
     await env.KV.put(sk, JSON.stringify(state), { expirationTtl: 600 });
@@ -200,8 +215,8 @@ async function act(env, ctx, a, io) {
     await env.KV.delete(sk);
     if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
     await env.KV.put(key(code), JSON.stringify({ chat, code, note, created: Date.now(), last: 0, done: false, fails: 0 }));
-    run({ only_new: "1" });
-    return io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>\n\n⏳ در حال استعلام؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, MENU);
+    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>`, MENU);
+    return go({ only_new: "1" }, "⏳ در حال استعلام مرسوله…");
   };
 
   if (a.text !== undefined) { // plain text: continue a guided question, otherwise (Rubika private only) show the menu
@@ -268,18 +283,14 @@ async function act(env, ctx, a, io) {
     case "chk": {
       const p = await get(norm(args[0] || ""));
       if (!p) return io.send("این مرسوله پیدا نشد.", MENU);
-      run({ force: "1", code: p.code });
-      return io.send(`🔄 چک «${esc(title(p))}» شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.`, [[{ text: "🔙 بازگشت", data: `v:${p.code}` }]]);
+      return go({ force: "1", code: p.code }, `🔄 در حال چک «${esc(title(p))}»…`);
     }
     case "report":
-      run({ report: "1", to: String(chat) });
-      return io.send("📊 چک همه شروع شد؛ گزارش تا حدود یک دقیقه دیگه می‌رسه.", [[BTN.list]]);
+      return go({ report: "1", to: String(chat) }, "📊 در حال چک همه و ساخت گزارش…");
     case "check":
-      run({ force: "1" });
-      return io.send("🔄 چک همه شروع شد؛ نتیجه تا حدود یک دقیقه دیگه می‌رسه.", [[BTN.list]]);
+      return go({ force: "1" }, "🔄 در حال چک همه‌ی مرسوله‌ها…");
     case "export":
-      run({ export: "1", to: String(chat) });
-      return io.send("📥 فایل اکسل داره ساخته می‌شه؛ تا حدود یک دقیقه دیگه همین‌جا می‌رسه و توی گیتهاب (history/history.xlsx) هم ذخیره می‌شه.", [[BTN.list, BTN.history]]);
+      return go({ export: "1", to: String(chat) }, "📥 در حال ساخت فایل اکسل…");
     case "cancel":
       return io.send("انصراف داده شد.", MENU);
     case "help":
