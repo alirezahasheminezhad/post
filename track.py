@@ -33,7 +33,12 @@ def track(code: str, tries: int = 8) -> dict:
     s.headers.update(HEADERS)
     err = "captcha not solved"
     for attempt in range(1, tries + 1):
-        r = s.get(f"{BASE}/get_captcha", timeout=30)
+        try:
+            r = s.get(f"{BASE}/get_captcha", timeout=30)
+        except requests.RequestException as e:  # connect timeouts happen too
+            err = f"get_captcha {type(e).__name__}"
+            time.sleep(3)
+            continue
         if not r.ok:  # e.g. rahgir's own server timing out against post.ir: HTTP 500 + the reason
             err = f"get_captcha {r.status_code}: {r.text[:150]}"
             time.sleep(3)
