@@ -2,7 +2,7 @@
 // Bindings: KV. Secrets: TG_TOKEN (Telegram bot token), GH_PAT (GitHub token, Actions read+write), RUBIKA_TOKEN (Rubika bot token).
 // Cron trigger (every minute) polls Rubika. The webhook secret and the Actions<->Worker API secret derive from TG_TOKEN.
 const TG_ALLOWED = [-1004253298178, 6560822534]; // Telegram group "postban" + owner's private chat
-const RB_ALLOWED = []; // Rubika private chats (u0…) that may control the bot. Rubika groups can't get buttons, so they only receive notices.
+const RB_ALLOWED = ["b0GAGGd0BQTF099f2100cec101a368cf"]; // Rubika private chats (b0…) that may control the bot. Rubika groups can't get buttons, so they only receive notices.
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
@@ -124,7 +124,7 @@ function telegramIO(env, chat, a) {
 }
 function rubikaIO(env, chat) {
   // Rubika only accepts buttons in a private chat with the user; Rubika can't edit text+keypad in one call, so edit = send anew
-  const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text), ...(rows && chat.startsWith("u") && { inline_keypad: rbKeypad(rows) }) });
+  const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text), ...(rows && !chat.startsWith("g") && { inline_keypad: rbKeypad(rows) }) });
   return { send, edit: send, ask: (text) => send(text) };
 }
 

@@ -193,19 +193,31 @@ assert.equal(calls.find((c) => c.method === "editMessageText").body.message_id, 
 await send("/add " + CODE); // a delivered code can't be re-added by accident
 assert.match(sent().text, /قبلاً/);
 
-// Rubika: private chat only, plain text + keypad; unknown chats ignored; poll advances the offset
-const RB = "u0test";
-let rbCalls = [];
-const realFetch = globalThis.fetch;
+// Rubika: poll getUpdates, private chat gets text + keypad, unknown chat ignored, offset saved
+const RB = "b0GAGGd0BQTF099f2100cec101a368cf";
+const rbCalls = [];
 const rbEnv = { ...env, RUBIKA_TOKEN: "rk" };
+const msgUp = (chat, text, button) => ({ type: "NewMessage", chat_id: chat, new_message: { text, sender_id: "u0x", ...(button && { aux_data: { button_id: button } }) } });
+let feed = [msgUp(RB, "/help"), msgUp(RB, "/start", "list"), msgUp("b0stranger", "/list")];
 globalThis.fetch = async (url, o) => {
   const body = JSON.parse(o.body);
-  rbCalls.push({ method: url.split("/").pop(), body });
-  return url.includes("getUpdates")
-    ? Response.json({ data: { updates: [{ type: "StartedBot", chat_id: RB }], next_offset_id: "n1" } })
-    : new Response(null, { status: 204 });
+  const method = url.split("/").pop();
+  if (method !== "getUpdates") rbCalls.push({ method, body });
+  if (method !== "getUpdates") return new Response(null, { status: 204 });
+  const u = feed;
+  feed = [];
+  return Response.json({ data: { updates: u, next_offset_id: "n1" } });
 };
-await worker.scheduled({}, rbEnv, { waitUntil() {} }, 0).catch(() => {}); // RB_ALLOWED is empty by default: must do nothing
-assert.equal(rbCalls.length, 0);
-globalThis.fetch = realFetch;
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (f) => realSetTimeout(f, 0); // skip the 10s waits between polls
+await worker.scheduled({}, rbEnv, { waitUntil() {} });
+globalThis.setTimeout = realSetTimeout;
+assert.equal(await KV.get("rb:offset"), "n1");
+assert.equal(rbCalls.length, 2); // stranger ignored
+assert.equal(rbCalls[0].body.chat_id, RB);
+assert.match(rbCalls[0].body.text, /\/add/);
+assert.doesNotMatch(rbCalls[0].body.text, /<b>/); // HTML stripped for Rubika
+assert.ok(rbCalls[0].body.inline_keypad.rows.length >= 2);
+assert.equal(rbCalls[0].body.inline_keypad.rows[0].buttons[0].id, "add");
+assert.match(rbCalls[1].body.text, /در حال پیگیری/); // button "list" pressed
 console.log("ok");
