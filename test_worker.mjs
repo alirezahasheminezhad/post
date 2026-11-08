@@ -157,6 +157,16 @@ assert.match(sent().text, /&lt;i&gt;x&lt;\/i&gt; &amp; y/);
 assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, "v:1234567890123");
 await KV.delete(`p:${GROUP}:1234567890123`);
 
+// courier shows in list + detail + history
+await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "x", last: 7, done: false, fails: 0, courier: { name: "پژمان", img: "https://t/i?a=1&b=2" }, events: [{ index: "7", date: "d", time: "t", status: "s", courier: { name: "پژمان" } }] }));
+await send("/list");
+assert.match(sent().text, /🛵 نامه‌رسان: <b>پژمان<\/b>/);
+await press("v:1234567890123");
+const dt = calls.find((c) => c.method === "editMessageText").body.text;
+assert.match(dt, /a=1&amp;b=2/);
+assert.match(dt, /🛵 پژمان/);
+await KV.delete(`p:${GROUP}:1234567890123`);
+
 // API: needs auth, returns active parcels, update merges extra fields (and ignores deleted ones)
 assert.equal((await worker.fetch(new Request("https://w/api/parcels"), env)).status, 403);
 const parcels = await (await worker.fetch(new Request("https://w/api/parcels", { headers: API }), env)).json();

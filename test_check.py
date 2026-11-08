@@ -16,9 +16,9 @@ assert check.refresh(p) == []  # nothing new on the next check
 p2 = {"code": "0526", "note": "آقای علی", "done": True}
 msg = check.fmt(p2, [dict(evs[0], location="تهران"), dict(evs[1], location="مشهد")])
 lines = msg.split("\n")
-assert lines[0].endswith("📦 آقای علی") and lines[1].endswith("🔢 0526"), lines
-assert "✅ مرسوله تحویل گیرنده گردیده است" in msg and "📍 مشهد" in msg
-assert "مراحل قبلی:" in msg and "تولید بارکد" in msg and msg.endswith("پیگیری متوقف شد.")
+assert "<b>آقای علی</b>" in lines[0] and "<code>0526</code>" in lines[1], lines
+assert "<b>مرسوله تحویل گیرنده گردیده است</b>" in msg and "📍 مشهد" in msg and "<blockquote>" in msg
+assert "مراحل قبلی:" in msg and "تولید بارکد" in msg and msg.endswith("پیگیری متوقف شد.</b>")
 assert check.fmt({"code": "1", "note": "", "done": False}, [evs[0]]).count("مراحل قبلی") == 0
 
 # an upstream failure must surface its real reason, not be masked
@@ -48,9 +48,20 @@ x = {"done": False, "created": 0}
 check.schedule(x, now=100 * 86400)
 assert x["done"] and x["expired"] and x["doneAt"]
 
+# courier: parsed from the event, shown in the message and the summary, escaped
+cr = check.courier({"courier": {"fields": [{"key": "نام نامه‌رسان", "value": "پژمان <x>"}], "images": ["https://t/i?a=1&b=2"]}})
+assert cr == {"name": "پژمان <x>", "img": "https://t/i?a=1&b=2"} and check.courier({"courier": None}) is None
+line = check.courier_line(cr)
+assert "&lt;x&gt;" in line and "a=1&amp;b=2" in line
+assert "نامه‌رسان" in check.fmt({"code": "1", "note": "", "done": False, "courier": cr}, [evs[0]])
+check.track = lambda code: {"events": [dict(evs[1], courier={"fields": [{"key": "نام نامه‌رسان", "value": "ع"}], "images": []})]}
+pc = {"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False}
+check.refresh(pc)
+assert pc["courier"]["name"] == "ع" and pc["events"][0]["courier"]["name"] == "ع"
+
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
-assert "در راه: 1" in s and "احمد: در راه (d t)" in s and "✅ 2: تحویل" in s
+assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s
 assert "نیست" in check.summary([], [])
 
 # excel export: two sheets, timeline rows

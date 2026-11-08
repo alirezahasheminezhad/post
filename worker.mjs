@@ -17,6 +17,7 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
 // Rubika has no HTML: keep the text, drop the tags
+const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(c.name || "—")}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
 const plain = (s) => s.replace(/<\/blockquote>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 // ---------- buttons: one neutral model, rendered per platform ----------
@@ -150,7 +151,7 @@ async function act(env, ctx, a, io) {
   // HTML text: tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
   const brief = (p) =>
     `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
-    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
+    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${courierLine(p.courier) ? `\n${courierLine(p.courier)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
   const open = (p) => [{ text: `🔍 ${p.note || p.code.slice(-8)}`, data: `v:${p.code}` }];
 
   const listView = async (prefix = "") => {
@@ -179,10 +180,11 @@ async function act(env, ctx, a, io) {
       p.expired ? "⌛ منقضی شد (۹۰ روز بدون تحویل)" : p.done ? "✅ تحویل شد" : "⏳ در حال پیگیری",
       p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
       p.at ? `🕒 ${esc(p.at)}` : null,
+      courierLine(p.courier),
       p.created ? `📅 ثبت: ${ago(p.created)}` : null,
       p.done ? days(p) : null,
       evs.length ? "" : null,
-      evs.length ? `<blockquote expandable>🧭 مراحل (${fa((p.events || []).length)}، تازه‌ترین بالا)\n${evs.map((e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}`).join("\n")}</blockquote>` : null,
+      evs.length ? `<blockquote expandable>🧭 مراحل (${fa((p.events || []).length)}، تازه‌ترین بالا)\n${evs.map((e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}${e.courier?.name ? `\n🛵 ${esc(e.courier.name)}` : ""}`).join("\n\n")}</blockquote>` : null,
     ].filter((x) => x !== null);
     const edit = { text: "✏️ ویرایش اسم", data: `ren:${p.code}` };
     return {

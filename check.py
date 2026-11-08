@@ -1,7 +1,9 @@
 """Look up every active parcel stored in the Worker's KV, message the chat on changes, report state back.
 Run by .github/workflows/check.yml (daily, or dispatched by the Worker on /add and /check)."""
 import hashlib
+import html
 import os
+import re
 import time
 
 import requests
@@ -17,10 +19,12 @@ DELIVERED = "تحویل گیرنده"
 DAY = 86400
 MAX_AGE = 90 * DAY  # no delivery after this long: stop checking, keep in history
 ICONS = (("تحویل گیرنده", "✅"), ("نامه رسان", "🛵"), ("توزیع", "🛵"), ("آماده سازی", "🚚"), ("ورود", "📥"), ("بارکد", "🏷"))
+esc = lambda s: html.escape(str(s), quote=False)
 RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digits laid out right-to-left
 
 
 def rubika(chat, text):
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))  # Rubika has no HTML
     try:
         r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30)
         print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])
@@ -29,36 +33,60 @@ def rubika(chat, text):
 
 
 def say(chat, text):
-    """Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only. Rubika never breaks the run."""
+    """text is Telegram HTML. Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only."""
     if str(chat).lstrip("-").isdigit():
-        requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30).raise_for_status()
+        requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}, timeout=30).raise_for_status()
         if RUBIKA_TOKEN and RUBIKA_CHAT:
             rubika(RUBIKA_CHAT, text)
     elif RUBIKA_TOKEN:
         rubika(chat, text)
 
 
+def courier(e):
+    """Postman block of an event -> {name, img} (the photo URL opens on tracking.post.ir) or None."""
+    c = e.get("courier")
+    if not c:
+        return None
+    name = next((f["value"] for f in c.get("fields", []) if "نام" in f.get("key", "")), "")
+    img = (c.get("images") or [""])[0]
+    return {"name": name, "img": img} if name or img else None
+
+
+def courier_line(cr):
+    if not cr:
+        return None
+    img = f' · <a href="{html.escape(cr["img"])}">📷 عکس</a>' if cr.get("img") else ""
+    return f"🛵 نامه‌رسان: <b>{esc(cr['name'] or '—')}</b>{img}"
+
+
 def fmt(p, new):
-    """Readable status message: who/what, newest status first, then the other steps that came with it."""
+    """Telegram-HTML message: owner + code on top, newest status in a quote block, postman, earlier steps folded."""
     last = new[-1]
     loc = last.get("location", "")
     icon = next((i for k, i in ICONS if k in last["status"]), "📦")
-    lines = [f"📦 {p['note'] or 'مرسوله'}", f"🔢 {p['code']}", "", f"{icon} {last['status']}"]
+    r = lambda l: RLM + l
+    box = [f"{icon} <b>{esc(last['status'])}</b>"]
     if loc and loc not in last["status"]:
-        lines.append(f"📍 {loc}")
-    lines.append(f"🕒 {last['date']} · {last['time']}")
+        box.append(f"📍 {esc(loc)}")
+    box.append(f"🕒 {esc(last['date'])} · {esc(last['time'])}")
+    out = [r(f"📦 <b>{esc(p['note'] or 'مرسوله')}</b>"), r(f"🔢 <code>{esc(p['code'])}</code>"), "", "<blockquote>" + "\n".join(map(r, box)) + "</blockquote>"]
+    cl = courier_line(p.get("courier") or courier(last))
+    if cl:
+        out += ["", r(cl)]
     if len(new) > 1:
-        lines += ["", "مراحل قبلی:"] + [f"▫️ {e['date']} {e['time']} — {e['status']}" for e in new[:-1]]
+        old = "\n\n".join(r(f"▫️ {esc(e['date'])} {esc(e['time'])}\n{esc(e['status'])}") for e in new[:-1])
+        out += ["", r("مراحل قبلی:"), f"<blockquote expandable>{old}</blockquote>"]
     if p["done"]:
-        lines += ["", "✅ تحویل شد؛ پیگیری متوقف شد."]
-    return "\n".join(RLM + l if l else l for l in lines)
+        out += ["", r("✅ <b>تحویل شد؛ پیگیری متوقف شد.</b>")]
+    return "\n".join(out)
 
 
 def refresh(p):
     """Fetch the parcel, return events newer than p['last'] and update p."""
     events = track(p["code"])["events"]
     # the whole timeline is kept with the parcel (post.ir only serves ~6 months), so it can be exported later
-    p["events"] = [{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")} for e in events]
+    p["events"] = [{**{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")}, **({"courier": courier(e)} if courier(e) else {})} for e in events]
+    p["courier"] = next((e["courier"] for e in reversed(p["events"]) if e.get("courier")), None)
     new = sorted((e for e in events if int(e["index"]) > p["last"]), key=lambda e: int(e["index"]))
     if new:
         p["last"] = int(new[-1]["index"])
@@ -82,17 +110,21 @@ def schedule(p, now=None):
 
 
 def summary(ps, changed):
-    """One daily overview per chat: every parcel still travelling, what was delivered/expired today."""
+    """One daily overview per chat (Telegram HTML): counts, then every parcel in its own block."""
     ok = [p for p in ps if not p["done"]]
     gone = [p for p in ps if p["done"]]
-    lines = [f"📊 گزارش روزانه", f"⏳ در راه: {len(ok)}   🔔 تغییر امروز: {len(changed)}   ✅ تحویل/پایان: {len(gone)}", ""]
-    for p in ok:
-        lines.append(f"▫️ {p['note'] or p['code']}: {p.get('status') or 'هنوز استعلام نشده'}" + (f" ({p['at']})" if p.get("at") else ""))
-    for p in gone:
-        lines.append(f"{'⌛' if p.get('expired') else '✅'} {p['note'] or p['code']}: {p.get('status') or '—'}")
+    lines = ["📊 <b>گزارش روزانه</b>", "", f"⏳ در راه: <b>{len(ok)}</b>", f"🔔 تغییر امروز: <b>{len(changed)}</b>", f"✅ تحویل/پایان: <b>{len(gone)}</b>"]
+    for p in ok + gone:
+        ic = "⌛" if p.get("expired") else "✅" if p["done"] else "⏳"
+        box = [f"{ic} <b>{esc(p['note'] or 'مرسوله')}</b>", f"🔢 <code>{p['code']}</code>", f"📍 {esc(p.get('status') or 'هنوز استعلام نشده')}"]
+        if p.get("at"):
+            box.append(f"🕒 {esc(p['at'])}")
+        if courier_line(p.get("courier")):
+            box.append(courier_line(p["courier"]))
+        lines += ["", "<blockquote>" + "\n".join(RLM + b for b in box) + "</blockquote>"]
     if not ps:
-        lines.append("مرسوله‌ای در حال پیگیری نیست.")
-    return "\n".join(RLM + l if l else l for l in lines)
+        lines += ["", "مرسوله‌ای در حال پیگیری نیست."]
+    return "\n".join(RLM + l if l and not l.startswith("<") else l for l in lines)
 
 
 def export(parcels, path="history/history.xlsx"):
@@ -103,20 +135,20 @@ def export(parcels, path="history/history.xlsx"):
     ws = wb.active
     ws.title = "مرسوله‌ها"
     ws.sheet_view.rightToLeft = True
-    ws.append(["کد رهگیری", "صاحب", "وضعیت", "آخرین وضعیت", "زمان آخرین وضعیت", "ثبت", "پایان", "تعداد مراحل"])
+    ws.append(["کد رهگیری", "صاحب", "وضعیت", "آخرین وضعیت", "زمان آخرین وضعیت", "نامه‌رسان", "ثبت", "پایان", "تعداد مراحل"])
     ev = wb.create_sheet("مراحل")
     ev.sheet_view.rightToLeft = True
-    ev.append(["کد رهگیری", "صاحب", "ردیف", "تاریخ", "ساعت", "وضعیت", "محل"])
+    ev.append(["کد رهگیری", "صاحب", "ردیف", "تاریخ", "ساعت", "وضعیت", "محل", "نامه‌رسان"])
     day = lambda ms: time.strftime("%Y-%m-%d", time.gmtime(ms / 1000)) if ms else ""
     for p in sorted(parcels, key=lambda x: x.get("created", 0)):
         state = "منقضی" if p.get("expired") else "تحویل شد" if p.get("done") else "در حال پیگیری"
         evs = p.get("events") or []
-        ws.append([p["code"], p.get("note", ""), state, p.get("status", ""), p.get("at", ""), day(p.get("created", 0)), day(p.get("doneAt", 0)), len(evs)])
+        ws.append([p["code"], p.get("note", ""), state, p.get("status", ""), p.get("at", ""), (p.get("courier") or {}).get("name", ""), day(p.get("created", 0)), day(p.get("doneAt", 0)), len(evs)])
         for e in evs:
-            ev.append([p["code"], p.get("note", ""), int(e["index"]), e["date"], e["time"], e["status"], e.get("location", "")])
+            ev.append([p["code"], p.get("note", ""), int(e["index"]), e["date"], e["time"], e["status"], e.get("location", ""), (e.get("courier") or {}).get("name", "")])
     for sh in (ws, ev):
         sh.column_dimensions["A"].width = 28
-        for c in "BCDEFGH":
+        for c in "BCDEFGHI":
             sh.column_dimensions[c].width = 22
     os.makedirs(os.path.dirname(path), exist_ok=True)
     wb.save(path)
@@ -151,7 +183,7 @@ def main():
             print(p["code"], "lookup failed:", repr(e))
             p["fails"] += 1
             if p["fails"] == 3:  # tell once, not every run
-                say(p["chat"], f"⚠️ استعلام {p['code']} {p['note']} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
+                say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:
             schedule(p)
             if new:
@@ -159,13 +191,13 @@ def main():
             if new:
                 say(p["chat"], fmt(p, new))
             elif p.get("expired"):
-                say(p["chat"], f"{RLM}⌛ {p['note'] or 'مرسوله'}\n{RLM}🔢 {p['code']}\n\n{RLM}۹۰ روز گذشت و تحویل ثبت نشد؛ پیگیری متوقف شد و توی تاریخچه موند.")
+                say(p["chat"], f"{RLM}⌛ <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>\n\n{RLM}۹۰ روز گذشت و تحویل ثبت نشد؛ پیگیری متوقف شد و توی تاریخچه موند.")
             elif only_new:
-                say(p["chat"], f"{RLM}📦 {p['note'] or 'مرسوله'}\n{RLM}🔢 {p['code']}\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
+                say(p["chat"], f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
             finished = finished or p["done"]
         seen.append(p)
         print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
-        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "created", "doneAt", "expired") if k in p})
+        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "courier", "created", "doneAt", "expired") if k in p})
     if updates:
         requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
     if report:
