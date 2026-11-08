@@ -19,7 +19,7 @@ const KV = {
   list: async ({ prefix }) => ({ keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) }),
 };
 const secret = await hex(TOKEN + "webhook");
-for (const text of ["/start", "/list"]) {
+for (const text of ["/start", "/list", "/history"]) {
   const pending = [];
   const body = { message: { message_id: 1, chat: { id: CHAT }, from: { id: CHAT, first_name: "تست" }, text } };
   const res = await worker.fetch(new Request("https://w/tg", { method: "POST", headers: { "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(body) }), { KV, TG_TOKEN: TOKEN, GH_PAT: "" }, { waitUntil: (p) => pending.push(p) });
