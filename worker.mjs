@@ -6,7 +6,8 @@ const RB_ALLOWED = ["b0GAGGd0BQTF099f2100cec101a368cf"]; // Rubika private chats
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
-const VERSION = "post-tracker 2026-11-08 daily-welcome"; // shown at GET / so we can tell which code is live
+const STUCK = 3, LATE = 10; // days: same place / not delivered yet (same limits as check.py)
+const VERSION = "post-tracker 2026-11-08 tags-find-stuck"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
@@ -18,6 +19,8 @@ const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
 // Rubika has no HTML: keep the text, drop the tags
 const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(c.name || "—")}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
+const codeIn = (t) => norm(t).match(/(?<!\d)(\d{24}|\d{14}|\d{13})(?!\d)/)?.[1]; // a tracking code anywhere in a message
+const parseNote = (t) => ({ tags: [...new Set([...t.matchAll(/#(\S+)/g)].map((x) => x[1].slice(0, 12)))].slice(0, 5), note: t.replace(/#\S+/g, "").replace(/\s+/g, " ").trim() });
 const plain = (s) => s.replace(/<\/blockquote>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 // ---------- buttons: one neutral model, rendered per platform ----------
@@ -27,13 +30,13 @@ const BTN = {
   add: B("📦 ثبت مرسوله جدید", "add", "success"),
   list: B("📋 در حال پیگیری", "list"),
   history: B("📜 تاریخچه", "history"),
-  check: B("🔄 چک فوری", "check", "primary"),
+  find: B("🔎 جستجو", "find"),
   report: B("📊 گزارش امروز", "report", "primary"),
   export: B("📥 خروجی اکسل", "export"),
   help: B("ℹ️ راهنما", "help"),
 };
 const NONE = "📭 الان مرسوله‌ای در حال پیگیری نیست؛ چیزی برای چک کردن ندارم.\nبرای شروع یک مرسوله ثبت کن 👇";
-const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.report, BTN.check], [BTN.export, BTN.help]];
+const MENU = [[BTN.add], [BTN.list, BTN.history], [BTN.report, BTN.find], [BTN.export, BTN.help]];
 const tgKeyboard = (rows) => ({ inline_keyboard: rows.map((r) => r.map(({ text, data, style }) => ({ text, callback_data: data, ...(style && { style }) }))) });
 const rbKeypad = (rows) => ({ rows: rows.map((r) => ({ buttons: r.map(({ text, data }) => ({ id: data, type: "Simple", button_text: text })) })) });
 
@@ -44,14 +47,17 @@ const HELP = [
   "/list — در حال پیگیری",
   "/history — تحویل‌شده‌ها",
   "/report — چک همه + گزارش خلاصه",
-  "/check — چک فوری همه",
+  "/find — جستجو (اسم، کد، برچسب، وضعیت)",
   "/export — فایل اکسل",
   "/cancel — انصراف",
   "",
-  "ثبت سریع با یک پیام:",
-  "/add 052640518000333720009111 آقای فلانی",
+  "برچسب: توی اسم بنویس #مشتری — بعداً /list مشتری فقط همون‌ها رو نشون می‌ده.",
+  "کد رهگیری رو هرجا توی یه پیام بفرستی پیداش می‌کنم و ثبتش رو پیشنهاد می‌دم.",
   "",
-  "هر روز ساعت ۸:۳۰ همه‌ی مرسوله‌های در راه چک می‌شن و یه گزارش خلاصه می‌رسه. تحویل‌شده‌ها یک بار خبر داده می‌شن و بعد فقط توی تاریخچه می‌مونن. بعد از ۹۰ روز بدون تحویل پیگیری متوقف می‌شه.",
+  "ثبت سریع با یک پیام:",
+  "/add 052640518000333720009111 آقای فلانی #مشتری",
+  "",
+  "هر روز ساعت ۸:۳۰ همه‌ی مرسوله‌های در راه چک می‌شن و یه گزارش خلاصه می‌رسه. تحویل‌شده‌ها یک بار خبر داده می‌شن و بعد فقط توی تاریخچه می‌مونن. اگه مرسوله‌ای ۳ روز توی یه شهر بمونه یا ۱۰ روز از ثبتش بگذره بدون تحویل، هشدار می‌دم. بعد از ۹۰ روز بدون تحویل پیگیری متوقف می‌شه.",
 ].join("\n");
 const welcome = (name) =>
   [
@@ -63,7 +69,7 @@ const welcome = (name) =>
     "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
     "📊 گزارش امروز: چک همه + خلاصه‌ی وضعیت\n📋 در حال پیگیری: وضعیت هر مرسوله؛ روی هرکدوم بزنی جزئیات و مراحلش میاد",
     "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
-    "🔄 چک فوری: همه رو همین الان بررسی می‌کنم",
+    "🔎 جستجو: بین همه‌ی مرسوله‌ها (اسم، کد، برچسب، وضعیت)\n🏷 برچسب: توی اسم #مشتری بنویس",
     "📥 خروجی اکسل: فایل کامل مرسوله‌ها و مراحل",
     "⚡ ثبت سریع: /add کد اسم</blockquote>",
     "",
@@ -166,16 +172,37 @@ async function act(env, ctx, a, io) {
   const days = (p) => (p.created && p.doneAt ? `⏱ مدت پیگیری: ${fa(Math.max(1, Math.round((p.doneAt - p.created) / DAY)))} روز` : null);
 
   // HTML text: tracking code is <code> (tap to copy), each parcel sits in a quote block; user text is escaped
+  const tagLine = (p) => (p.tags?.length ? `🏷 ${p.tags.map(esc).join(" · ")}` : null);
+  const warns = (p) => {
+    if (p.done) return [];
+    const stuck = p.loc && p.locSince ? Math.floor((Date.now() - p.locSince) / DAY) : 0;
+    const late = p.created ? Math.floor((Date.now() - p.created) / DAY) : 0;
+    return [stuck >= STUCK ? `⚠️ ${fa(stuck)} روزه توی «${esc(p.loc)}» مونده` : null, late >= LATE ? `⏰ ${fa(late)} روز از ثبت گذشته، هنوز تحویل نشده` : null].filter(Boolean);
+  };
   const brief = (p) =>
     `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
-    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${courierLine(p.courier) ? `\n${courierLine(p.courier)}` : ""}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
+    `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${courierLine(p.courier) ? `\n${courierLine(p.courier)}` : ""}${[tagLine(p), ...warns(p)].filter(Boolean).map((l) => `\n${l}`).join("")}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
   const open = (p) => [{ text: `🔍 ${p.note || p.code.slice(-8)}`, data: `v:${p.code}` }];
 
-  const listView = async (prefix = "") => {
-    const ps = (await mine()).filter((p) => !p.done).sort((x, y) => (x.created || 0) - (y.created || 0)).slice(0, 15);
+  const listView = async (prefix = "", tag = "") => {
+    const act0 = (await mine()).filter((p) => !p.done);
+    const ps = act0.filter((p) => !tag || p.tags?.includes(tag)).sort((x, y) => (x.created || 0) - (y.created || 0)).slice(0, 15);
+    const tags = [...new Set(act0.flatMap((p) => p.tags || []))].slice(0, 6).map((t) => ({ text: `🏷 ${t}`, data: `lt:${t}` }));
+    const chips = [];
+    for (let i = 0; i < tags.length; i += 3) chips.push(tags.slice(i, i + 3));
+    const head = tag ? `📋 <b>${esc(tag)}# (${fa(ps.length)})</b>` : `📋 <b>در حال پیگیری (${fa(ps.length)})</b>`;
     return {
-      text: ps.length ? `${prefix}📋 <b>در حال پیگیری (${fa(ps.length)})</b>\n\n${ps.map(brief).join("\n")}\n\nروی هر مرسوله بزن تا جزئیاتش رو ببینی.` : `${prefix}چیزی در حال پیگیری نیست.`,
-      rows: [...ps.map(open), [BTN.add, BTN.history]],
+      text: ps.length ? `${prefix}${head}\n\n${ps.map(brief).join("\n")}\n\nروی هر مرسوله بزن تا جزئیاتش رو ببینی.` : `${prefix}${tag ? `مرسوله‌ای با برچسب «${esc(tag)}» نیست.` : "چیزی در حال پیگیری نیست."}`,
+      rows: [...ps.map(open), ...chips, tag ? [BTN.list, BTN.add] : [BTN.add, BTN.history]],
+    };
+  };
+  const findView = async (q) => {
+    const s = norm(q).toLowerCase();
+    const hit = (await mine()).filter((p) => [p.note, p.code, p.status, p.loc, p.courier?.name, ...(p.tags || [])].join(" ").toLowerCase().includes(s));
+    const ps = hit.slice(0, 10);
+    return {
+      text: ps.length ? `🔎 <b>«${esc(q)}» — ${fa(hit.length)} نتیجه</b>\n\n${ps.map(brief).join("\n")}${hit.length > ps.length ? `\n\nو ${fa(hit.length - ps.length)} مورد دیگه؛ عبارت رو دقیق‌تر کن.` : ""}` : `🔎 چیزی برای «${esc(q)}» پیدا نشد.\nاسم، بخشی از کد، برچسب یا وضعیت رو امتحان کن.`,
+      rows: [...ps.map(open), [BTN.find, BTN.list]],
     };
   };
   const historyView = async () => {
@@ -198,6 +225,8 @@ async function act(env, ctx, a, io) {
       p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
       p.at ? `🕒 ${esc(p.at)}` : null,
       courierLine(p.courier),
+      tagLine(p),
+      ...warns(p),
       p.created ? `📅 ثبت: ${ago(p.created)}` : null,
       p.done ? days(p) : null,
       evs.length ? "" : null,
@@ -213,23 +242,38 @@ async function act(env, ctx, a, io) {
       ],
     };
   };
-  const add = async (code, note) => {
+  const add = async (code, text) => {
     await env.KV.delete(sk);
+    const { note, tags } = parseNote(text);
     if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
-    await env.KV.put(key(code), JSON.stringify({ chat, code, note, created: Date.now(), last: 0, done: false, fails: 0 }));
-    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}\n🔢 <code>${code}</code>`, MENU);
+    await env.KV.put(key(code), JSON.stringify({ chat, code, note, tags, created: Date.now(), last: 0, done: false, fails: 0 }));
+    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}${tags.length ? `\n🏷 ${tags.map(esc).join(" · ")}` : ""}\n🔢 <code>${code}</code>`, MENU);
     return go({ only_new: "1" }, "⏳ در حال استعلام مرسوله…");
   };
 
   if (a.text !== undefined) { // plain text: continue a guided question, otherwise (Rubika private only) show the menu
     const st = await env.KV.get(sk, "json");
-    if (!st) return a.rubika ? io.send(welcome(), MENU) : undefined;
+    if (!st) {
+      const found = codeIn(a.text); // a message that contains a tracking code: offer to register it
+      if (found) {
+        if (await get(found)) return io.send(`🔢 <code>${found}</code>\nاین کد قبلاً ثبت شده.`, [[{ text: "🔍 دیدنش", data: `v:${found}` }]]);
+        return ask(`کد <code>${found}</code> رو پیدا کردم 🔎\nاین مرسوله مال کیه؟ اسم بنویس (یا /skip). می‌تونی #برچسب هم بذاری.`, { step: "note", code: found }, "مثلاً آقای فلانی #مشتری");
+      }
+      return a.rubika ? io.send(welcome(), MENU) : undefined;
+    }
+    if (st.step === "find") {
+      await env.KV.delete(sk);
+      const v = await findView(a.text.trim());
+      return io.send(v.text, v.rows);
+    }
     if (st.step === "note") return add(st.code, a.text.trim());
     if (st.step === "ren") {
       const p = await get(st.code);
       await env.KV.delete(sk);
       if (!p) return io.send("این مرسوله پیدا نشد.", MENU);
-      p.note = a.text.trim();
+      const t = parseNote(a.text.trim());
+      p.note = t.note;
+      if (t.tags.length) p.tags = t.tags;
       await env.KV.put(key(p.code), JSON.stringify(p));
       const v = detailView(p, "✏️ ذخیره شد\n\n");
       return io.send(v.text, v.rows);
@@ -252,7 +296,13 @@ async function act(env, ctx, a, io) {
       return valid(code) ? add(code, args.slice(1).join(" ")) : io.send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
     }
     case "list":
-      return show(await listView());
+      return show(await listView("", (args[0] || "").replace(/^#/, "")));
+    case "lt":
+      return show(await listView("", args.join(":")));
+    case "find": {
+      if (!args.length) return ask("چی رو بگردم؟ اسم، بخشی از کد، برچسب یا وضعیت 🔎", { step: "find" }, "مثلاً مشتری");
+      return show(await findView(args.join(" ")));
+    }
     case "history":
       return show(await historyView());
     case "v": { // parcel detail
@@ -280,19 +330,17 @@ async function act(env, ctx, a, io) {
     }
     case "ren": {
       const p = await get(norm(args[0] || ""));
-      return p ? ask(`اسم یا توضیح جدید برای «${p.note || p.code}» رو بفرست.`, { step: "ren", code: p.code }, "اسم جدید") : io.send("این مرسوله پیدا نشد.", MENU);
+      return p ? ask(`اسم یا توضیح جدید برای «${p.note || p.code}» رو بفرست (می‌تونی #برچسب هم بذاری).`, { step: "ren", code: p.code }, "اسم جدید") : io.send("این مرسوله پیدا نشد.", MENU);
     }
     case "chk": {
       const p = await get(norm(args[0] || ""));
       if (!p) return io.send("این مرسوله پیدا نشد.", MENU);
       return go({ force: "1", code: p.code }, `🔄 در حال چک «${esc(title(p))}»…`);
     }
+    case "check": // old name, same as the report
     case "report":
       if (!(await active())) return io.send(NONE, [[BTN.add, BTN.history]]);
       return go({ report: "1", to: String(chat) }, "📊 در حال چک همه و ساخت گزارش…");
-    case "check":
-      if (!(await active())) return io.send(NONE, [[BTN.add, BTN.history]]);
-      return go({ force: "1" }, "🔄 در حال چک همه‌ی مرسوله‌ها…");
     case "export":
       if (!(await mine()).length) return io.send("هنوز مرسوله‌ای ثبت نشده؛ برای خروجی اکسل اول یکی ثبت کن.", [[BTN.add]]);
       return go({ export: "1", to: String(chat) }, "📥 در حال ساخت فایل اکسل…");

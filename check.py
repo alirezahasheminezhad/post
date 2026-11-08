@@ -18,6 +18,7 @@ RUBIKA_CHAT = os.environ.get("RUBIKA_CHAT", "")
 AUTH = {"Authorization": "Bearer " + hashlib.sha256((TG + "api").encode()).hexdigest()}
 DELIVERED = "تحویل گیرنده"
 DAY = 86400
+STUCK_DAYS, LATE_DAYS = 3, 10  # same city this long / not delivered this long after registering -> warn once
 MAX_AGE = 90 * DAY  # no delivery after this long: stop checking, keep in history
 ICONS = (("تحویل گیرنده", "✅"), ("نامه رسان", "🛵"), ("توزیع", "🛵"), ("آماده سازی", "🚚"), ("ورود", "📥"), ("بارکد", "🏷"))
 esc = lambda s: html.escape(str(s), quote=False)
@@ -72,7 +73,7 @@ def fmt(p, new):
     if loc and loc not in last["status"]:
         box.append(f"📍 {esc(loc)}")
     box.append(f"🕒 {esc(last['date'])} · {esc(last['time'])}")
-    out = [r(f"📦 <b>{esc(p['note'] or 'مرسوله')}</b>"), r(f"🔢 <code>{esc(p['code'])}</code>"), "", "<blockquote>" + "\n".join(map(r, box)) + "</blockquote>"]
+    out = [r(f"📦 <b>{esc(p['note'] or 'مرسوله')}</b>"), r(f"🔢 <code>{esc(p['code'])}</code>")] + ([r("🏷 " + " · ".join(esc(t) for t in p["tags"]))] if p.get("tags") else []) + ["", "<blockquote>" + "\n".join(map(r, box)) + "</blockquote>"]
     cl = courier_line(p.get("courier") or courier(last))
     if cl:
         out += ["", r(cl)]
@@ -97,7 +98,32 @@ def refresh(p):
         p["status"] = new[-1]["status"][:100]  # shown by /list
         p["at"] = f"{new[-1]['date']} {new[-1]['time']}"
     p["fails"] = 0
+    here = max(events, key=lambda e: int(e["index"])).get("location", "") if events else ""
+    if here and here != p.get("loc"):  # moved: the "stuck" clock restarts
+        p["loc"], p["locSince"] = here, int(time.time() * 1000)
     return new
+
+
+def warnings(p, now=None):
+    """(stuck_days, late_days) for a parcel still travelling, 0 when below the limit."""
+    now = (now or time.time()) * 1000
+    stuck = int((now - p["locSince"]) // (DAY * 1000)) if p.get("loc") and p.get("locSince") else 0
+    late = int((now - p["created"]) // (DAY * 1000)) if p.get("created") else 0
+    return (stuck if stuck >= STUCK_DAYS else 0, late if late >= LATE_DAYS else 0)
+
+
+def alerts(p):
+    """One-time messages: stuck in one place (once per place), registered too long ago (once)."""
+    out = []
+    stuck, late = warnings(p)
+    head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>"
+    if stuck and p.get("stuckFor") != p["loc"]:
+        p["stuckFor"] = p["loc"]
+        out.append(f"{RLM}⚠️ <b>مرسوله گیر کرده؟</b>\n{head}\n\n<blockquote>{RLM}📍 {esc(p['loc'])}\n{RLM}⏳ {stuck} روزه تغییر محل نداشته\n{RLM}🕒 {esc(p.get('at', ''))}</blockquote>")
+    if late and not p.get("lateNotified"):
+        p["lateNotified"] = True
+        out.append(f"{RLM}⏰ <b>تأخیر در تحویل</b>\n{head}\n\n<blockquote>{RLM}{late} روز از ثبت گذشته و هنوز تحویل نشده\n{RLM}📍 {esc(p.get('status') or 'هنوز استعلام نشده')}</blockquote>")
+    return out
 
 
 def schedule(p, now=None):
@@ -124,6 +150,14 @@ def summary(ps, changed):
             box.append(f"🕒 {esc(p['at'])}")
         if courier_line(p.get("courier")):
             box.append(courier_line(p["courier"]))
+        if p.get("tags"):
+            box.append("🏷 " + " · ".join(esc(t) for t in p["tags"]))
+        if not p["done"]:
+            stuck, late = warnings(p)
+            if stuck:
+                box.append(f"⚠️ {stuck} روزه توی «{esc(p['loc'])}» مونده")
+            if late:
+                box.append(f"⏰ {late} روز از ثبت گذشته")
         lines += ["", "<blockquote>" + "\n".join(RLM + b for b in box) + "</blockquote>"]
     if not ps:
         lines += ["", "مرسوله‌ای در حال پیگیری نیست."]
@@ -138,7 +172,7 @@ def export(parcels, path="history/history.xlsx"):
     ws = wb.active
     ws.title = "مرسوله‌ها"
     ws.sheet_view.rightToLeft = True
-    ws.append(["کد رهگیری", "صاحب", "وضعیت", "آخرین وضعیت", "زمان آخرین وضعیت", "نامه‌رسان", "ثبت", "پایان", "تعداد مراحل"])
+    ws.append(["کد رهگیری", "صاحب", "وضعیت", "آخرین وضعیت", "زمان آخرین وضعیت", "نامه‌رسان", "برچسب", "ثبت", "پایان", "تعداد مراحل"])
     ev = wb.create_sheet("مراحل")
     ev.sheet_view.rightToLeft = True
     ev.append(["کد رهگیری", "صاحب", "ردیف", "تاریخ", "ساعت", "وضعیت", "محل", "نامه‌رسان"])
@@ -146,12 +180,12 @@ def export(parcels, path="history/history.xlsx"):
     for p in sorted(parcels, key=lambda x: x.get("created", 0)):
         state = "منقضی" if p.get("expired") else "تحویل شد" if p.get("done") else "در حال پیگیری"
         evs = p.get("events") or []
-        ws.append([p["code"], p.get("note", ""), state, p.get("status", ""), p.get("at", ""), (p.get("courier") or {}).get("name", ""), day(p.get("created", 0)), day(p.get("doneAt", 0)), len(evs)])
+        ws.append([p["code"], p.get("note", ""), state, p.get("status", ""), p.get("at", ""), (p.get("courier") or {}).get("name", ""), " ".join(p.get("tags") or []), day(p.get("created", 0)), day(p.get("doneAt", 0)), len(evs)])
         for e in evs:
             ev.append([p["code"], p.get("note", ""), int(e["index"]), e["date"], e["time"], e["status"], e.get("location", ""), (e.get("courier") or {}).get("name", "")])
     for sh in (ws, ev):
         sh.column_dimensions["A"].width = 28
-        for c in "BCDEFGHI":
+        for c in "BCDEFGHIJ":
             sh.column_dimensions[c].width = 22
     os.makedirs(os.path.dirname(path), exist_ok=True)
     wb.save(path)
@@ -256,6 +290,9 @@ def run():
                 say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:
             schedule(p)
+            if not p["done"]:
+                for m in alerts(p):
+                    say(p["chat"], m)
             if new:
                 changed.append(p)
             if new:
@@ -267,7 +304,7 @@ def run():
             finished = finished or p["done"]
         seen.append(p)
         print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
-        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "courier", "created", "doneAt", "expired") if k in p})
+        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "courier", "loc", "locSince", "stuckFor", "lateNotified", "created", "doneAt", "expired") if k in p})
     if updates:
         requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
     if report:

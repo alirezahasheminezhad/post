@@ -84,6 +84,29 @@ assert "تغییر تازه‌ای نبود" in check.outcome(3, 0, 0)
 assert "2 مورد تغییر" in check.outcome(3, 2, 0) and "ناموفق" in check.outcome(3, 2, 1)
 assert "انجام نشد" in check.outcome(2, 0, 2) and "اکسل" in check.outcome(1, 0, 0, export=True)
 
+# stuck / late warnings: once per place, once for late; moving restarts the clock
+import time
+now = time.time()
+w = {"code": "1", "note": "ع", "loc": "مشهد", "locSince": (now - 4 * 86400) * 1000, "created": (now - 5 * 86400) * 1000, "at": "d t"}
+assert check.warnings(w) == (4, 0)
+first = check.alerts(w)
+assert len(first) == 1 and "گیر کرده" in first[0] and "4 روزه" in first[0] and w["stuckFor"] == "مشهد"
+assert check.alerts(w) == []  # already told for this place
+w["created"] = (now - 11 * 86400) * 1000
+late = check.alerts(w)
+assert len(late) == 1 and "تأخیر" in late[0] and check.alerts(w) == []
+w["loc"] = "تهران"
+w["locSince"] = now * 1000
+assert check.warnings(w)[0] == 0
+check.track = lambda code: {"events": [dict(evs[0], location="شهر ۱")]}
+mv = {"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False, "loc": "قدیمی", "locSince": 5}
+check.refresh(mv)
+assert mv["loc"] == "شهر ۱" and mv["locSince"] > 5
+check.refresh(mv)
+t1 = mv["locSince"]
+check.refresh(mv)
+assert mv["locSince"] == t1  # same place: clock keeps running
+
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
 assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s

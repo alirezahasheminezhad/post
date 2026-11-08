@@ -34,6 +34,7 @@ const send = (text, chat = GROUP, from = ALI) => post({ message: { message_id: 5
 const press = (data, chat = GROUP, msgId = 60) => post({ callback_query: { id: "q1", from: ALI, data, message: { message_id: msgId, chat: { id: chat }, from: { id: 1 } } } });
 const sent = () => calls.find((c) => c.method === "sendMessage")?.body;
 const dispatched = () => calls.find((c) => c.url.includes("dispatches"))?.body.inputs.only_new;
+const DAY_MS = 864e5;
 const CODE = "052640518000333720009111";
 const KEY = `p:${GROUP}:${CODE}`;
 
@@ -54,7 +55,7 @@ assert.equal(calls.length, 0);
 await send("/add@posttrackerkalandar_bot ۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱ آقای علی");
 const rec = await KV.get(KEY, "json");
 assert.ok(rec.created > 0);
-assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, last: 0, done: false, fails: 0 });
+assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, tags: [], last: 0, done: false, fails: 0 });
 assert.match(sent().text, /ثبت شد/);
 assert.ok(sent().reply_markup.inline_keyboard.length >= 2);
 assert.equal(dispatched(), "1");
@@ -71,7 +72,7 @@ await send("/list");
 assert.match(sent().text, new RegExp(CODE));
 assert.equal(sent().reply_markup.inline_keyboard[0][0].callback_data, `v:${CODE}`);
 await send("/check");
-assert.equal(calls.find((c) => c.url.includes("dispatches")).body.inputs.force, "1");
+assert.equal(calls.find((c) => c.url.includes("dispatches")).body.inputs.report, "1");
 await send("/help");
 assert.match(sent().text, /\/add/);
 await send("/menu");
@@ -116,11 +117,13 @@ assert.equal((await KV.get(KEY, "json")).note, "خانم محمدی");
 assert.equal(store.has(`s:${GROUP}:7`), false);
 assert.equal(dispatched(), "1");
 
-// someone else's plain text during Ali's flow, or text with no flow, does nothing
+// someone else's plain text during Ali's flow gets their own question (state is per person); text with no code does nothing
 await send("/del " + CODE);
 await send("/add");
 await post({ message: { message_id: 51, chat: { id: GROUP }, from: { id: 8, first_name: "رضا" }, text: CODE } });
-assert.equal(calls.length, 0);
+assert.match(sent().text, /پیدا کردم/);
+assert.equal((await KV.get(`s:${GROUP}:7`, "json")).step, "code"); // Ali's own flow untouched
+await KV.delete(`s:${GROUP}:8`);
 await send("/cancel");
 assert.equal(store.has(`s:${GROUP}:7`), false);
 await send("hello");
@@ -213,6 +216,44 @@ assert.match(sent().text, /قبلاً/);
   await KV.delete(`p:${GROUP}:1234567890123`);
   globalThis.fetch = f;
 }
+
+// tags, search, code-in-text, warnings
+await KV.delete(`p:${GROUP}:1234567890123`);
+await KV.delete(KEY);
+await send(`/add ${CODE} احمد مومن #مشتری #فوری`);
+const tagged = await KV.get(KEY, "json");
+assert.equal(tagged.note, "احمد مومن");
+assert.deepEqual(tagged.tags, ["مشتری", "فوری"]);
+await send("/list مشتری");
+assert.match(sent().text, /احمد مومن/);
+assert.match(sent().text, /🏷 مشتری · فوری/);
+assert.ok(sent().reply_markup.inline_keyboard.some((r) => r.some((b) => b.callback_data === "lt:مشتری")));
+await send("/list #هیچی");
+assert.match(sent().text, /مرسوله‌ای با برچسب/);
+await send("/find مومن");
+assert.match(sent().text, /۱ نتیجه/);
+await send("/find نیست");
+assert.match(sent().text, /پیدا نشد/);
+await send("/find");
+assert.equal(sent().reply_markup.force_reply, true);
+await send("مشتری");
+assert.match(sent().text, /احمد مومن/);
+await KV.delete(KEY);
+await send(`سلام این کدمه: ${"۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱"} ممنون`); // code anywhere in a message -> asks whose it is
+assert.match(sent().text, /پیدا کردم/);
+assert.deepEqual(await KV.get(`s:${GROUP}:7`, "json"), { step: "note", code: CODE });
+await send("خانم رضایی #ویژه");
+assert.deepEqual((await KV.get(KEY, "json")).tags, ["ویژه"]);
+await send(`کد ${CODE} دوباره`);
+assert.match(sent().text, /قبلاً ثبت/);
+await send("یه شماره 09123456789 معمولی"); // an 11-digit phone is not a tracking code
+assert.equal(calls.length, 0);
+const old = Date.now() - 4 * DAY_MS;
+await KV.put(KEY, JSON.stringify({ ...(await KV.get(KEY, "json")), loc: "مشهد", locSince: old, created: Date.now() - 11 * DAY_MS }));
+await send("/list");
+assert.match(sent().text, /۴ روزه توی «مشهد» مونده/);
+assert.match(sent().text, /۱۱ روز از ثبت/);
+await KV.delete(KEY);
 
 // Rubika: poll getUpdates, private chat gets text + keypad, unknown chat ignored, offset saved
 const RB = "b0GAGGd0BQTF099f2100cec101a368cf";
