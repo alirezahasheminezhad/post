@@ -28,6 +28,6 @@ jobs:
       - name: Check live version
         run: |
           sleep 5
-          want=$(grep -o 'post-tracker 20[0-9-]* [a-z+]*' worker.mjs | head -1)
+          want=$(grep -o 'post-tracker 20[0-9-]* [a-z+-]*' worker.mjs | head -1)
           got=$(curl -s https://post-tracker.ezaccess14ea188.workers.dev/)
           echo "want: $want | live: $got"; [ "$got" = "$want" ]

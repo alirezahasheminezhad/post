@@ -6,7 +6,7 @@ const RB_ALLOWED = ["b0GAGGd0BQTF099f2100cec101a368cf"]; // Rubika private chats
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
-const VERSION = "post-tracker 2026-11-08 rubika+detail+export"; // shown at GET / so we can tell which code is live
+const VERSION = "post-tracker 2026-11-08 daily-welcome"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
@@ -57,7 +57,7 @@ const welcome = (name) =>
   [
     `👋 سلام <b>${esc(name || "دوست")}</b> عزیز، به ربات <b>رهگیر پست</b> خوش آمدی!`,
     "",
-    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ خودم با فاصله‌های هوشمند چک می‌کنم و فقط وقتی تغییری باشه خبر می‌دم.</blockquote>",
+    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ خودم هر روز ساعت ۸:۳۰ چک می‌کنم و هر تغییری باشه خبر می‌دم.</blockquote>",
     "",
     "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
     "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
