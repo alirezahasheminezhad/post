@@ -67,3 +67,6 @@ if __name__ == "__main__":
     last = max(data["events"], key=lambda e: int(e["index"]))
     print("attempts", data["attempts"], "| events", len(data["events"]))
     print("last:", last["index"], last["date"], last["time"], last["status"])
+    import json
+    print("data keys:", [k for k in data if k != "events"])
+    print("raw events:", json.dumps(data["events"], ensure_ascii=False)[:3500])
