@@ -1,0 +1,24 @@
+name: deploy-worker
+# Pushes worker.mjs to Cloudflare whenever it changes (replaces pasting it into the dashboard).
+# Needs the repo secret CLOUDFLARE_API_TOKEN (permission: Workers Scripts > Edit). Bindings, secrets and cron triggers are left as they are.
+on:
+  push: { branches: [main], paths: [worker.mjs] }
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node test_worker.mjs
+      - name: Upload
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: 32902fcf4206499f4c34fb8966507e44
+        run: |
+          [ -n "$CF" ] || { echo "CLOUDFLARE_API_TOKEN secret is not set; nothing deployed"; exit 0; }
+          curl -sS -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/scripts/post-tracker/content" \
+            -H "Authorization: Bearer $CF" \
+            -F 'metadata={"main_module":"worker.mjs"};type=application/json' \
+            -F 'worker.mjs=@worker.mjs;type=application/javascript+module' | tee out.json | jq -c '{success, errors}'
+          jq -e .success out.json >/dev/null
+          sleep 5; echo "live: $(curl -s https://post-tracker.ezaccess14ea188.workers.dev/)"
