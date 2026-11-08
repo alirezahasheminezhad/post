@@ -25,6 +25,8 @@ RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digit
 
 def rubika(chat, text):
     text = html.unescape(re.sub(r"<[^>]+>", "", text))  # Rubika has no HTML
+    if chat == RUBIKA_CHAT:  # groups get no buttons from Rubika, so point to the private chat that has them
+        text += "\n\n🎛 کنترل ربات (دکمه‌ها): https://rubika.ir/postbanrobot"
     try:
         r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30)
         print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])

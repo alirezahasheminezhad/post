@@ -59,6 +59,14 @@ pc = {"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False}
 check.refresh(pc)
 assert pc["courier"]["name"] == "ع" and pc["events"][0]["courier"]["name"] == "ع"
 
+# group notices end with the link to the buttoned private chat; private chats don't
+sent = []
+check.requests.post = lambda url, json=None, **kw: sent.append(json) or type("R", (), {"ok": True, "status_code": 200, "json": lambda s: {"status": "OK"}})()
+check.RUBIKA_TOKEN, check.RUBIKA_CHAT = "t", "g0grp"
+check.rubika("g0grp", "<b>x</b>")
+check.rubika("b0priv", "<b>x</b>")
+assert sent[0]["text"].startswith("x") and "rubika.ir/postbanrobot" in sent[0]["text"] and sent[1]["text"] == "x"
+
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
 assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s
