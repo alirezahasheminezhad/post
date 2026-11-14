@@ -7,21 +7,44 @@ const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
 const STUCK = 3, LATE = 10; // days: same place / not delivered yet (same limits as check.py)
-const VERSION = "post-tracker 2026-11-08 tags-find-stuck"; // shown at GET / so we can tell which code is live
+const VERSION = "post-tracker 2026-11-14 harden-limits"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
 const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
-// Rubika has no HTML: keep the text, drop the tags
+// Rubika has no HTML: keep the text and link targets, drop the tags
 const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(c.name || "—")}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
 const codeIn = (t) => norm(t).match(/(?<!\d)(\d{24}|\d{14}|\d{13})(?!\d)/)?.[1]; // a tracking code anywhere in a message
 const parseNote = (t) => ({ tags: [...new Set([...t.matchAll(/#(\S+)/g)].map((x) => x[1].slice(0, 12)))].slice(0, 5), note: t.replace(/#\S+/g, "").replace(/\s+/g, " ").trim() });
-const plain = (s) => s.replace(/<\/blockquote>/g, "\n").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const plain = (s) =>
+  s.replace(/<\/blockquote>/g, "\n").replace(/<a href="([^"]*)">([^<]*)<\/a>/g, "$2: $1").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+// Telegram caps a message at 4096 chars: pack whole blocks until the budget runs out, never cut mid-block
+const fit = (items, render, budget = 3600) => {
+  const out = [];
+  let n = 0;
+  for (const it of items) {
+    const s = render(it);
+    if (out.length && n + s.length + 1 > budget) break;
+    out.push(s);
+    n += s.length + 1;
+  }
+  return out;
+};
+const listAll = async (env, prefix) => {
+  const keys = [];
+  let cursor;
+  do {
+    const r = await env.KV.list({ prefix, ...(cursor && { cursor }) });
+    keys.push(...r.keys);
+    cursor = r.list_complete === false ? r.cursor : undefined;
+  } while (cursor);
+  return keys;
+};
 
 // ---------- buttons: one neutral model, rendered per platform ----------
 // style: success = green, primary = blue, danger = red (Telegram only; other apps ignore it)
@@ -136,13 +159,21 @@ function telegramIO(env, chat, a) {
 }
 function rubikaIO(env, chat) {
   // Rubika only accepts buttons in a private chat with the user; Rubika can't edit text+keypad in one call, so edit = send anew
-  const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text), ...(rows && !chat.startsWith("g") && { inline_keypad: rbKeypad(rows) }) });
+  const send = (text, rows) => rb(env, "sendMessage", { chat_id: chat, text: plain(text).slice(0, 4000), ...(rows && !chat.startsWith("g") && { inline_keypad: rbKeypad(rows) }) });
   const start = async (text) => {
     const id = await (await send(text)).json().then((j) => j.data?.message_id, () => 0);
     return id ? `rb:${chat}:${id}` : "";
   };
   return { send, edit: send, start, ask: (text) => send(text) };
 }
+
+// edit a message by the "tg:chat:id" / "rb:chat:id" reference the progress flow uses
+const editRef = (env, ref, text) => {
+  const [kind, chat, id] = ref.split(":");
+  return kind === "tg"
+    ? tg(env, "editMessageText", { chat_id: Number(chat), message_id: Number(id), text, parse_mode: "HTML" })
+    : rb(env, "editMessageText", { chat_id: chat, message_id: id, text: plain(text) });
+};
 
 // ---------- the bot: same flows on both platforms ----------
 async function act(env, ctx, a, io) {
@@ -151,16 +182,20 @@ async function act(env, ctx, a, io) {
   const key = (c) => `p:${chat}:${c}`;
   const get = (c) => env.KV.get(key(c), "json");
   const mine = async () => {
-    const { keys } = await env.KV.list({ prefix: `p:${chat}:` });
-    return Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
+    const keys = await listAll(env, `p:${chat}:`);
+    return (await Promise.all(keys.map((k) => env.KV.get(k.name, "json")))).filter(Boolean);
   };
-  const run = (inputs) => ctx.waitUntil(dispatch(env, inputs));
   // slow job: show a progress message first; the Action animates it from t0 and turns it into the final status
   const BAR0 = "▱▱▱▱▱▱▱▱▱▱ ۰٪";
   const active = async () => (await mine()).filter((p) => !p.done).length;
   const go = async (inputs, text) => {
     const prog = await io.start(`${text}\n\n${BAR0}`);
-    run({ ...inputs, ...(prog && { prog, t0: String(Date.now()) }) });
+    const r = await dispatch(env, { ...inputs, ...(prog && { prog, t0: String(Date.now()) }) });
+    if (!r.ok) { // dispatch rejected (bad token, GitHub down): don't leave the bar hanging at 0%
+      console.log("dispatch failed", r.status, await r.clone().text());
+      const err = "⚠️ <b>سرویس چک در دسترس نیست</b>؛ چند دقیقه بعد دوباره امتحان کن.";
+      await (prog ? editRef(env, prog, err) : io.send(err));
+    }
   };
   const show = (v) => (a.cb ? io.edit(v.text, v.rows) : io.send(v.text, v.rows)); // pressed button: update that message in place
   const ask = async (text, state, placeholder) => {
@@ -187,36 +222,41 @@ async function act(env, ctx, a, io) {
   const listView = async (prefix = "", tag = "") => {
     const act0 = (await mine()).filter((p) => !p.done);
     const ps = act0.filter((p) => !tag || p.tags?.includes(tag)).sort((x, y) => (x.created || 0) - (y.created || 0)).slice(0, 15);
+    const texts = fit(ps, brief);
     const tags = [...new Set(act0.flatMap((p) => p.tags || []))].slice(0, 6).map((t) => ({ text: `🏷 ${t}`, data: `lt:${t}` }));
     const chips = [];
     for (let i = 0; i < tags.length; i += 3) chips.push(tags.slice(i, i + 3));
-    const head = tag ? `📋 <b>${esc(tag)}# (${fa(ps.length)})</b>` : `📋 <b>در حال پیگیری (${fa(ps.length)})</b>`;
+    const head = tag ? `📋 <b>${esc(tag)}# (${fa(act0.filter((p) => p.tags?.includes(tag)).length)})</b>` : `📋 <b>در حال پیگیری (${fa(act0.length)})</b>`;
+    const more = ps.length > texts.length ? `\n\nو ${fa(ps.length - texts.length)} مورد دیگه هست؛ با جستجو یا برچسب پیداشون کن.` : "";
     return {
-      text: ps.length ? `${prefix}${head}\n\n${ps.map(brief).join("\n")}\n\nروی هر مرسوله بزن تا جزئیاتش رو ببینی.` : `${prefix}${tag ? `مرسوله‌ای با برچسب «${esc(tag)}» نیست.` : "چیزی در حال پیگیری نیست."}`,
-      rows: [...ps.map(open), ...chips, tag ? [BTN.list, BTN.add] : [BTN.add, BTN.history]],
+      text: ps.length ? `${prefix}${head}\n\n${texts.join("\n")}${more}\n\nروی هر مرسوله بزن تا جزئیاتش رو ببینی.` : `${prefix}${tag ? `مرسوله‌ای با برچسب «${esc(tag)}» نیست.` : "چیزی در حال پیگیری نیست."}`,
+      rows: [...texts.map((_, i) => open(ps[i])), ...chips, tag ? [BTN.list, BTN.add] : [BTN.add, BTN.history]],
     };
   };
   const findView = async (q) => {
     const s = norm(q).toLowerCase();
     const hit = (await mine()).filter((p) => [p.note, p.code, p.status, p.loc, p.courier?.name, ...(p.tags || [])].join(" ").toLowerCase().includes(s));
     const ps = hit.slice(0, 10);
+    const texts = fit(ps, brief);
     return {
-      text: ps.length ? `🔎 <b>«${esc(q)}» — ${fa(hit.length)} نتیجه</b>\n\n${ps.map(brief).join("\n")}${hit.length > ps.length ? `\n\nو ${fa(hit.length - ps.length)} مورد دیگه؛ عبارت رو دقیق‌تر کن.` : ""}` : `🔎 چیزی برای «${esc(q)}» پیدا نشد.\nاسم، بخشی از کد، برچسب یا وضعیت رو امتحان کن.`,
-      rows: [...ps.map(open), [BTN.find, BTN.list]],
+      text: ps.length ? `🔎 <b>«${esc(q)}» — ${fa(hit.length)} نتیجه</b>\n\n${texts.join("\n")}${hit.length > texts.length ? `\n\nو ${fa(hit.length - texts.length)} مورد دیگه؛ عبارت رو دقیق‌تر کن.` : ""}` : `🔎 چیزی برای «${esc(q)}» پیدا نشد.\nاسم، بخشی از کد، برچسب یا وضعیت رو امتحان کن.`,
+      rows: [...texts.map((_, i) => open(ps[i])), [BTN.find, BTN.list]],
     };
   };
   const historyView = async () => {
     const all = (await mine()).filter((p) => p.done).sort((x, y) => (y.doneAt || 0) - (x.doneAt || 0));
     const ps = all.slice(0, 10);
+    const texts = fit(ps, brief);
     return {
       text: ps.length
-        ? `📜 <b>تاریخچه (${fa(all.length)})</b>\n\n${ps.map(brief).join("\n")}${all.length > ps.length ? `\n\nو ${fa(all.length - ps.length)} مورد دیگه؛ همه‌ش توی فایل اکسل هست.` : ""}`
+        ? `📜 <b>تاریخچه (${fa(all.length)})</b>\n\n${texts.join("\n")}${all.length > texts.length ? `\n\nو ${fa(all.length - texts.length)} مورد دیگه؛ همه‌ش توی فایل اکسل هست.` : ""}`
         : "تاریخچه خالیه؛ هنوز مرسوله‌ای تحویل داده نشده.",
-      rows: [...ps.map(open), [BTN.export, BTN.list]],
+      rows: [...texts.map((_, i) => open(ps[i])), [BTN.export, BTN.list]],
     };
   };
   const detailView = (p, prefix = "") => {
-    const evs = (p.events || []).slice(-12).reverse();
+    const all = p.events || [];
+    const evs = fit(all.slice(-12).reverse(), (e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}${e.courier?.name ? `\n🛵 ${esc(e.courier.name)}` : ""}`, 3000);
     const lines = [
       `${prefix}${icon(p)} <b>${esc(title(p))}</b>`,
       `🔢 <code>${p.code}</code>`,
@@ -230,7 +270,7 @@ async function act(env, ctx, a, io) {
       p.created ? `📅 ثبت: ${ago(p.created)}` : null,
       p.done ? days(p) : null,
       evs.length ? "" : null,
-      evs.length ? `<blockquote expandable>🧭 مراحل (${fa((p.events || []).length)}، تازه‌ترین بالا)\n${evs.map((e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}${e.courier?.name ? `\n🛵 ${esc(e.courier.name)}` : ""}`).join("\n\n")}</blockquote>` : null,
+      evs.length ? `<blockquote expandable>🧭 مراحل (${fa(all.length)}، تازه‌ترین بالا)\n${evs.join("\n\n")}${all.length > evs.length ? `\n\n… ${fa(all.length - evs.length)} مرحله‌ی قدیمی‌تر توی فایل اکسل هست.` : ""}</blockquote>` : null,
     ].filter((x) => x !== null);
     const edit = { text: "✏️ ویرایش اسم", data: `ren:${p.code}` };
     return {
@@ -401,6 +441,10 @@ async function onRubika(u, env, ctx) {
 }
 
 async function pollRubika(env, ctx) {
+  const now = Date.now();
+  const lock = Number(await env.KV.get("rb:lock")) || 0;
+  if (now - lock < 55000) return; // a slow previous cron is still polling; don't process updates twice
+  await env.KV.put("rb:lock", String(now), { expirationTtl: 120 });
   for (let i = 0; i < 5; i++) {
     const off = await env.KV.get("rb:offset");
     const r = await (await rb(env, "getUpdates", { limit: 50, ...(off && { offset_id: off }) })).json().catch(() => ({}));
@@ -419,8 +463,9 @@ async function pollRubika(env, ctx) {
 
 // ---------- API used by the GitHub Action ----------
 const allParcels = async (env) => {
-  const { keys } = await env.KV.list({ prefix: "p:" });
-  return Promise.all(keys.map(async (k) => ({ key: k.name, ...(await env.KV.get(k.name, "json")) })));
+  const keys = await listAll(env, "p:");
+  const vals = await Promise.all(keys.map((k) => env.KV.get(k.name, "json")));
+  return keys.flatMap((k, i) => (vals[i] ? [{ key: k.name, ...vals[i] }] : [])); // a parcel deleted mid-list is skipped
 };
 
 export default {
@@ -443,6 +488,7 @@ export default {
       if (url.pathname === "/api/all") return Response.json(await allParcels(env));
       if (url.pathname === "/api/update" && req.method === "POST") {
         for (const { key, ...patch } of await req.json()) {
+          if (!key?.startsWith("p:")) continue; // only parcel records are writable here
           const cur = await env.KV.get(key, "json");
           if (cur) await env.KV.put(key, JSON.stringify({ ...cur, ...patch })); // skip if deleted meanwhile
         }

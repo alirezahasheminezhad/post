@@ -81,7 +81,7 @@ assert not check.Progress("", "").ok
 # final progress text always says something
 assert "نبود" in check.outcome(0, 0, 0)
 assert "تغییر تازه‌ای نبود" in check.outcome(3, 0, 0)
-assert "2 مورد تغییر" in check.outcome(3, 2, 0) and "ناموفق" in check.outcome(3, 2, 1)
+assert "۲ مورد تغییر" in check.outcome(3, 2, 0) and "ناموفق" in check.outcome(3, 2, 1)
 assert "انجام نشد" in check.outcome(2, 0, 2) and "اکسل" in check.outcome(1, 0, 0, export=True)
 
 # stuck / late warnings: once per place, once for late; moving restarts the clock
@@ -90,7 +90,7 @@ now = time.time()
 w = {"code": "1", "note": "ع", "loc": "مشهد", "locSince": (now - 4 * 86400) * 1000, "created": (now - 5 * 86400) * 1000, "at": "d t"}
 assert check.warnings(w) == (4, 0)
 first = check.alerts(w)
-assert len(first) == 1 and "گیر کرده" in first[0] and "4 روزه" in first[0] and w["stuckFor"] == "مشهد"
+assert len(first) == 1 and "گیر کرده" in first[0] and "۴ روزه" in first[0] and w["stuckFor"] == "مشهد"
 assert check.alerts(w) == []  # already told for this place
 w["created"] = (now - 11 * 86400) * 1000
 late = check.alerts(w)
@@ -109,8 +109,26 @@ assert mv["locSince"] == t1  # same place: clock keeps running
 
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
-assert "در راه: <b>1</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s
+assert "در راه: <b>۱</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s
 assert "نیست" in check.summary([], [])
+
+# long messages split at block boundaries: every chunk under the limit, every blockquote intact
+many = [{"code": str(i), "note": "اسم طولانی " * 12, "done": False, "status": "وضعیت " * 10, "at": "d t"} for i in range(40)]
+long = check.summary(many, [])
+parts = check.chunks(long)
+assert len(parts) > 1 and all(len(p) <= 4000 for p in parts)
+assert all(p.count("<blockquote>") == p.count("</blockquote>") for p in parts)
+assert "".join(p.replace("\n\n", "") for p in parts) == long.replace("\n\n", "")  # nothing lost
+sent2 = []
+check.requests.post = lambda url, json=None, **kw: sent2.append(json) or type("R", (), {"ok": True, "status_code": 200, "raise_for_status": lambda s: None})()
+check.RUBIKA_TOKEN, check.RUBIKA_CHAT = "", ""
+check.say(5, long)
+assert len(sent2) == len(parts) and all(len(m["text"]) <= 4000 for m in sent2)
+
+# fmt caps the folded history so one delivery message can't outgrow Telegram's limit
+evs_many = [{"index": str(i), "date": "d", "time": "t", "status": "وضعیت " * 12} for i in range(1, 31)]
+m = check.fmt({"code": "1", "note": "", "done": False}, evs_many)
+assert "مرحله‌ی قدیمی‌تر" in m and len(m) < 4000 and m.count("<blockquote") == m.count("</blockquote>")
 
 # excel export: two sheets, timeline rows
 import os, tempfile

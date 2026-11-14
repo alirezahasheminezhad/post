@@ -22,24 +22,43 @@ STUCK_DAYS, LATE_DAYS = 3, 10  # same city this long / not delivered this long a
 MAX_AGE = 90 * DAY  # no delivery after this long: stop checking, keep in history
 ICONS = (("تحویل گیرنده", "✅"), ("نامه رسان", "🛵"), ("توزیع", "🛵"), ("آماده سازی", "🚚"), ("ورود", "📥"), ("بارکد", "🏷"))
 esc = lambda s: html.escape(str(s), quote=False)
+fa = lambda n: str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digits laid out right-to-left
+
+
+def chunks(text, limit=4000):
+    """Split at blank lines so each message stays under Telegram's 4096 limit without cutting a tag."""
+    out, cur = [], ""
+    for part in text.split("\n\n"):
+        piece = part if not cur else cur + "\n\n" + part
+        if len(piece) <= limit:
+            cur = piece
+        else:
+            if cur:
+                out.append(cur)
+            cur = part
+    if cur:
+        out.append(cur)
+    return out
 
 
 def rubika(chat, text):
     text = html.unescape(re.sub(r"<[^>]+>", "", text))  # Rubika has no HTML
     if chat == RUBIKA_CHAT:  # groups get no buttons from Rubika, so point to the private chat that has them
         text += "\n\n🎛 کنترل ربات (دکمه‌ها): https://rubika.ir/postbanrobot"
-    try:
-        r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": chat, "text": text[:4000]}, timeout=30)
-        print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])
-    except Exception as e:  # not repr(e): requests errors embed the URL, which contains the token
-        print("rubika send failed:", type(e).__name__)
+    for part in chunks(text):
+        try:
+            r = requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": chat, "text": part}, timeout=30)
+            print("rubika:", r.status_code, r.json().get("status") if r.ok else r.text[:100])
+        except Exception as e:  # not repr(e): requests errors embed the URL, which contains the token
+            print("rubika send failed:", type(e).__name__)
 
 
 def say(chat, text):
     """text is Telegram HTML. Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only."""
     if str(chat).lstrip("-").isdigit():
-        requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}, timeout=30).raise_for_status()
+        for part in chunks(text):
+            requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": part, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}, timeout=30).raise_for_status()
         if RUBIKA_TOKEN and RUBIKA_CHAT:
             rubika(RUBIKA_CHAT, text)
     elif RUBIKA_TOKEN:
@@ -78,7 +97,11 @@ def fmt(p, new):
     if cl:
         out += ["", r(cl)]
     if len(new) > 1:
-        old = "\n\n".join(r(f"▫️ {esc(e['date'])} {esc(e['time'])}\n{esc(e['status'])}") for e in new[:-1])
+        older = new[:-1]
+        shown = older[-8:]  # keep the message short; the full timeline lives in the Excel export
+        old = "\n\n".join(r(f"▫️ {esc(e['date'])} {esc(e['time'])}\n{esc(e['status'])}") for e in shown)
+        if len(older) > len(shown):
+            old += f"\n\n{RLM}… {fa(len(older) - len(shown))} مرحله‌ی قدیمی‌تر توی فایل اکسل هست."
         out += ["", r("مراحل قبلی:"), f"<blockquote expandable>{old}</blockquote>"]
     if p["done"]:
         out += ["", r("✅ <b>تحویل شد؛ پیگیری متوقف شد.</b>")]
@@ -119,10 +142,10 @@ def alerts(p):
     head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>"
     if stuck and p.get("stuckFor") != p["loc"]:
         p["stuckFor"] = p["loc"]
-        out.append(f"{RLM}⚠️ <b>مرسوله گیر کرده؟</b>\n{head}\n\n<blockquote>{RLM}📍 {esc(p['loc'])}\n{RLM}⏳ {stuck} روزه تغییر محل نداشته\n{RLM}🕒 {esc(p.get('at', ''))}</blockquote>")
+        out.append(f"{RLM}⚠️ <b>مرسوله گیر کرده؟</b>\n{head}\n\n<blockquote>{RLM}📍 {esc(p['loc'])}\n{RLM}⏳ {fa(stuck)} روزه تغییر محل نداشته\n{RLM}🕒 {esc(p.get('at', ''))}</blockquote>")
     if late and not p.get("lateNotified"):
         p["lateNotified"] = True
-        out.append(f"{RLM}⏰ <b>تأخیر در تحویل</b>\n{head}\n\n<blockquote>{RLM}{late} روز از ثبت گذشته و هنوز تحویل نشده\n{RLM}📍 {esc(p.get('status') or 'هنوز استعلام نشده')}</blockquote>")
+        out.append(f"{RLM}⏰ <b>تأخیر در تحویل</b>\n{head}\n\n<blockquote>{RLM}{fa(late)} روز از ثبت گذشته و هنوز تحویل نشده\n{RLM}📍 {esc(p.get('status') or 'هنوز استعلام نشده')}</blockquote>")
     return out
 
 
@@ -142,7 +165,7 @@ def summary(ps, changed):
     """One daily overview per chat (Telegram HTML): counts, then every parcel in its own block."""
     ok = [p for p in ps if not p["done"]]
     gone = [p for p in ps if p["done"]]
-    lines = ["📊 <b>گزارش روزانه</b>", "", f"⏳ در راه: <b>{len(ok)}</b>", f"🔔 تغییر امروز: <b>{len(changed)}</b>", f"✅ تحویل/پایان: <b>{len(gone)}</b>"]
+    lines = ["📊 <b>گزارش روزانه</b>", "", f"⏳ در راه: <b>{fa(len(ok))}</b>", f"🔔 تغییر امروز: <b>{fa(len(changed))}</b>", f"✅ تحویل/پایان: <b>{fa(len(gone))}</b>"]
     for p in ok + gone:
         ic = "⌛" if p.get("expired") else "✅" if p["done"] else "⏳"
         box = [f"{ic} <b>{esc(p['note'] or 'مرسوله')}</b>", f"🔢 <code>{p['code']}</code>", f"📍 {esc(p.get('status') or 'هنوز استعلام نشده')}"]
@@ -155,9 +178,9 @@ def summary(ps, changed):
         if not p["done"]:
             stuck, late = warnings(p)
             if stuck:
-                box.append(f"⚠️ {stuck} روزه توی «{esc(p['loc'])}» مونده")
+                box.append(f"⚠️ {fa(stuck)} روزه توی «{esc(p['loc'])}» مونده")
             if late:
-                box.append(f"⏰ {late} روز از ثبت گذشته")
+                box.append(f"⏰ {fa(late)} روز از ثبت گذشته")
         lines += ["", "<blockquote>" + "\n".join(RLM + b for b in box) + "</blockquote>"]
     if not ps:
         lines += ["", "مرسوله‌ای در حال پیگیری نیست."]
@@ -198,7 +221,7 @@ def send_file(to, path, caption):
         with open(path, "rb") as f:
             requests.post(f"https://api.telegram.org/bot{TG}/sendDocument", data={"chat_id": to, "caption": caption}, files={"document": f}, timeout=60).raise_for_status()
     elif RUBIKA_TOKEN:
-        requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": to, "text": caption + "\nhttps://github.com/alirezahasheminezhad/post/blob/main/" + path}, timeout=30)
+        requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": to, "text": caption + "\nhttps://github.com/alirezahasheminezhad/post/raw/main/" + path}, timeout=30)
 
 
 ETA = 60  # seconds the progress bar takes to fill; the Worker passes t0 (ms) so queue time counts
@@ -206,7 +229,7 @@ ETA = 60  # seconds the progress bar takes to fill; the Worker passes t0 (ms) so
 
 def bar(f):
     n = round(f * 10)
-    return "▰" * n + "▱" * (10 - n) + " " + str(round(f * 100)).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")) + "٪"
+    return "▰" * n + "▱" * (10 - n) + " " + fa(round(f * 100)) + "٪"
 
 
 class Progress:
@@ -253,8 +276,8 @@ def outcome(n, changed, failed, export=False):
         return "ℹ️ <b>مرسوله‌ای برای چک نبود.</b>"
     if failed == n:
         return "⚠️ <b>چک انجام نشد؛</b> سرویس رهگیری جواب نداد. چند دقیقه بعد دوباره امتحان کن."
-    t = f"✅ <b>{n} مرسوله چک شد</b> — " + (f"{changed} مورد تغییر داشت (پیام‌ها پایین‌ترن 👇)" if changed else "تغییر تازه‌ای نبود.")
-    return t + (f"\n⚠️ {failed} مورد ناموفق بود؛ فردا دوباره چک می‌شه." if failed else "")
+    t = f"✅ <b>{fa(n)} مرسوله چک شد</b> — " + (f"{fa(changed)} مورد تغییر داشت (پیام‌ها پایین‌ترن 👇)" if changed else "تغییر تازه‌ای نبود.")
+    return t + (f"\n⚠️ {fa(failed)} مورد ناموفق بود؛ فردا دوباره چک می‌شه." if failed else "")
 
 
 def main():

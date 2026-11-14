@@ -255,12 +255,52 @@ assert.match(sent().text, /۴ روزه توی «مشهد» مونده/);
 assert.match(sent().text, /۱۱ روز از ثبت/);
 await KV.delete(KEY);
 
+// long lists are packed under Telegram's 4096 limit: whole parcels only, remainder announced, buttons match what's shown
+for (let i = 0; i < 20; i++) await KV.put(`p:${GROUP}:${1000000000000 + i}`, JSON.stringify({ chat: GROUP, code: String(1000000000000 + i), note: "اسم طولانی برای تست ".repeat(15), last: 0, done: false, fails: 0, created: i }));
+await send("/list");
+assert.ok(sent().text.length <= 4096);
+assert.match(sent().text, /مورد دیگه هست/);
+const openBtns = sent().reply_markup.inline_keyboard.flat().filter((b) => b.callback_data.startsWith("v:"));
+assert.ok(openBtns.length > 0 && openBtns.length < 15);
+assert.ok(sent().text.includes(openBtns[0].callback_data.slice(2)));
+for (let i = 0; i < 20; i++) await KV.delete(`p:${GROUP}:${1000000000000 + i}`);
+
+// a failed GitHub dispatch edits the progress message into an error instead of leaving the bar at 0%
+{
+  const f = globalThis.fetch;
+  globalThis.fetch = async (url, o) => {
+    calls.push({ url, method: url.split("/").pop(), body: JSON.parse(o.body) });
+    if (url.includes("dispatches")) return new Response("bad token", { status: 401 });
+    if (url.includes("sendMessage")) return Response.json({ result: { message_id: 999 } });
+    return new Response(null, { status: 204 });
+  };
+  await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "x", last: 0, done: false, fails: 0 }));
+  await send("/report");
+  const ed = calls.find((c) => c.method === "editMessageText").body;
+  assert.equal(ed.message_id, 999);
+  assert.match(ed.text, /سرویس چک در دسترس نیست/);
+  await KV.delete(`p:${GROUP}:1234567890123`);
+  globalThis.fetch = f;
+}
+
+// quotes in a courier photo URL are escaped so they can't break out of the href attribute
+await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "x", last: 1, done: false, fails: 0, courier: { name: "ع", img: 'https://t/i?a=1"b' } }));
+await send("/list");
+assert.match(sent().text, /a=1&quot;b/);
+await KV.delete(`p:${GROUP}:1234567890123`);
+
+// the Action API can only write parcel records, never session state or the Rubika offset
+await worker.fetch(new Request("https://w/api/update", { method: "POST", headers: API, body: JSON.stringify([{ key: "rb:offset", v: 1 }, { key: "s:x:y", step: "code" }]) }), env);
+assert.equal(store.has("rb:offset"), false);
+assert.equal(store.has("s:x:y"), false);
+
 // Rubika: poll getUpdates, private chat gets text + keypad, unknown chat ignored, offset saved
 const RB = "b0GAGGd0BQTF099f2100cec101a368cf";
 const rbCalls = [];
 const rbEnv = { ...env, RUBIKA_TOKEN: "rk" };
 const msgUp = (chat, text, button) => ({ type: "NewMessage", chat_id: chat, new_message: { text, sender_id: "u0x", ...(button && { aux_data: { button_id: button } }) } });
 let feed = [msgUp(RB, "/help"), msgUp(RB, "/start", "list"), msgUp("b0stranger", "/list")];
+await KV.put(`p:${RB}:1234567890123`, JSON.stringify({ chat: RB, code: "1234567890123", note: "x", last: 1, done: false, fails: 0, courier: { name: "پژمان", img: "https://t/i?a=1&b=2" } }));
 globalThis.fetch = async (url, o) => {
   const body = JSON.parse(o.body);
   const method = url.split("/").pop();
@@ -282,4 +322,7 @@ assert.doesNotMatch(rbCalls[0].body.text, /<b>/); // HTML stripped for Rubika
 assert.ok(rbCalls[0].body.inline_keypad.rows.length >= 2);
 assert.equal(rbCalls[0].body.inline_keypad.rows[0].buttons[0].id, "add");
 assert.match(rbCalls[1].body.text, /در حال پیگیری/); // button "list" pressed
+assert.match(rbCalls[1].body.text, /📷 عکس: https:\/\/t\/i\?a=1&b=2/); // plain text keeps the photo link
+assert.doesNotMatch(rbCalls[1].body.text, /</);
+await KV.delete(`p:${RB}:1234567890123`);
 console.log("ok");
