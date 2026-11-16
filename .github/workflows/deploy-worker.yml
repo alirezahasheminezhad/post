@@ -7,6 +7,7 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       ACC: 32902fcf4206499f4c34fb8966507e44
       NAME: post-tracker
@@ -24,7 +25,8 @@ jobs:
       - name: Cron every minute (Rubika polling)
         run: |
           curl -sS -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACC/workers/scripts/$NAME/schedules" -H "Authorization: Bearer $CF_API_TOKEN" \
-            -H 'content-type: application/json' -d '[{"cron":"* * * * *"}]' | jq -c '{success, errors}'
+            -H 'content-type: application/json' -d '[{"cron":"* * * * *"}]' | tee cron.json | jq -c '{success, errors}'
+          jq -e .success cron.json >/dev/null
       - name: Check live version
         run: |
           sleep 5
