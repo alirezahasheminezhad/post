@@ -1,26 +1,43 @@
 // Cloudflare Worker: Telegram webhook + Rubika poller for the Iran Post tracker. Paste this whole file into the Worker editor.
 // Bindings: KV. Secrets: TG_TOKEN (Telegram bot token), GH_PAT (GitHub token, Actions read+write), RUBIKA_TOKEN (Rubika bot token).
-// Cron trigger (every minute) polls Rubika. The webhook secret and the Actions<->Worker API secret derive from TG_TOKEN.
+// Optional secrets: WEBHOOK_SECRET / API_SECRET — when set they replace the TG_TOKEN-derived
+// secrets, so each one can be rotated on its own; the derived values stay as a fallback.
+// Cron trigger (every minute) polls Rubika.
+// Allowed chats can also be set with the TG_ALLOWED / RB_ALLOWED Worker vars (comma-separated);
+// the literals below stay as a fallback so an existing deployment keeps working.
 const TG_ALLOWED = [-1004253298178, 6560822534]; // Telegram group "postban" + owner's private chat
 const RB_ALLOWED = ["b0GAGGd0BQTF099f2100cec101a368cf"]; // Rubika private chats (b0…) that may control the bot. Rubika groups can't get buttons, so they only receive notices.
+const tgAllowed = (env) => (env.TG_ALLOWED ? String(env.TG_ALLOWED).split(",").map((x) => Number(x.trim())).filter(Boolean) : TG_ALLOWED);
+const rbAllowed = (env) => (env.RB_ALLOWED ? String(env.RB_ALLOWED).split(",").map((x) => x.trim()).filter(Boolean) : RB_ALLOWED);
 const REPO = "alirezahasheminezhad/post";
 const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
 const STUCK = 3, LATE = 10; // days: same place / not delivered yet (same limits as check.py)
-const VERSION = "post-tracker 2026-11-14 harden-limits"; // shown at GET / so we can tell which code is live
+const NOTE_MAX = 80; // a parcel name longer than this can push a whole message past Telegram's 4096 cap
+const VERSION = "post-tracker 2026-11-16 harden-polish"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+// dedicated secrets win; the token-derived value is only a fallback for existing deployments
+const webhookSecret = async (env) => env.WEBHOOK_SECRET || (await hex(env.TG_TOKEN + "webhook"));
+const apiSecret = async (env) => env.API_SECRET || (await hex(env.TG_TOKEN + "api"));
+// constant-time string compare for secrets
+const eq = (a, b) => {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+};
 const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
 const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
 // Rubika has no HTML: keep the text and link targets, drop the tags
-const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(c.name || "—")}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
+const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(String(c.name || "—").slice(0, 60))}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
 const codeIn = (t) => norm(t).match(/(?<!\d)(\d{24}|\d{14}|\d{13})(?!\d)/)?.[1]; // a tracking code anywhere in a message
-const parseNote = (t) => ({ tags: [...new Set([...t.matchAll(/#(\S+)/g)].map((x) => x[1].slice(0, 12)))].slice(0, 5), note: t.replace(/#\S+/g, "").replace(/\s+/g, " ").trim() });
+const parseNote = (t) => ({ tags: [...new Set([...t.matchAll(/#(\S+)/g)].map((x) => x[1].slice(0, 12)))].slice(0, 5), note: t.replace(/#\S+/g, "").replace(/\s+/g, " ").trim().slice(0, NOTE_MAX) });
 const plain = (s) =>
   s.replace(/<\/blockquote>/g, "\n").replace(/<a href="([^"]*)">([^<]*)<\/a>/g, "$2: $1").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 // Telegram caps a message at 4096 chars: pack whole blocks until the budget runs out, never cut mid-block
@@ -64,39 +81,46 @@ const tgKeyboard = (rows) => ({ inline_keyboard: rows.map((r) => r.map(({ text, 
 const rbKeypad = (rows) => ({ rows: rows.map((r) => ({ buttons: r.map(({ text, data }) => ({ id: data, type: "Simple", button_text: text })) })) });
 
 const HELP = [
-  "📦 رهگیر پست",
+  "📦 <b>رهگیر پست — راهنما</b>",
+  "━━━━━━━━━━━━━━━",
+  "📦 /add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
+  "📋 /list — در حال پیگیری",
+  "📜 /history — تحویل‌شده‌ها",
+  "📊 /report — چک همه + گزارش خلاصه",
+  "🔎 /find — جستجو (اسم، کد، برچسب، وضعیت)",
+  "📥 /export — فایل اکسل",
+  "✖️ /cancel — انصراف",
   "",
-  "/add — ثبت مرسوله (کد و صاحبش رو می‌پرسم)",
-  "/list — در حال پیگیری",
-  "/history — تحویل‌شده‌ها",
-  "/report — چک همه + گزارش خلاصه",
-  "/find — جستجو (اسم، کد، برچسب، وضعیت)",
-  "/export — فایل اکسل",
-  "/cancel — انصراف",
+  "💡 <b>نکته‌ها</b>",
+  "🏷 برچسب: توی اسم بنویس #مشتری — بعداً /list مشتری فقط همون‌ها رو نشون می‌ده.",
+  "🔢 کد رهگیری رو هرجا توی یه پیام بفرستی پیداش می‌کنم و ثبتش رو پیشنهاد می‌دم.",
   "",
-  "برچسب: توی اسم بنویس #مشتری — بعداً /list مشتری فقط همون‌ها رو نشون می‌ده.",
-  "کد رهگیری رو هرجا توی یه پیام بفرستی پیداش می‌کنم و ثبتش رو پیشنهاد می‌دم.",
+  "⚡ <b>ثبت سریع با یک پیام:</b>",
+  "<code>/add 052640518000333720009111 آقای فلانی #مشتری</code>",
   "",
-  "ثبت سریع با یک پیام:",
-  "/add 052640518000333720009111 آقای فلانی #مشتری",
-  "",
-  "هر روز ساعت ۸:۳۰ همه‌ی مرسوله‌های در راه چک می‌شن و یه گزارش خلاصه می‌رسه. تحویل‌شده‌ها یک بار خبر داده می‌شن و بعد فقط توی تاریخچه می‌مونن. اگه مرسوله‌ای ۳ روز توی یه شهر بمونه یا ۱۰ روز از ثبتش بگذره بدون تحویل، هشدار می‌دم. بعد از ۹۰ روز بدون تحویل پیگیری متوقف می‌شه.",
+  "🕣 هر روز ساعت ۸:۳۰ همه‌ی مرسوله‌های در راه چک می‌شن و یه گزارش خلاصه می‌رسه.",
+  "✅ تحویل‌شده‌ها یک بار خبر داده می‌شن و بعد فقط توی تاریخچه می‌مونن.",
+  "⚠️ اگه مرسوله‌ای ۳ روز توی یه شهر بمونه یا ۱۰ روز از ثبتش بگذره بدون تحویل، هشدار می‌دم.",
+  "⌛ بعد از ۹۰ روز بدون تحویل، پیگیری متوقف می‌شه.",
 ].join("\n");
 const welcome = (name) =>
   [
-    `👋 سلام <b>${esc(name || "دوست")}</b> عزیز، به ربات <b>رهگیر پست</b> خوش آمدی!`,
+    `👋 سلام <b>${esc(name || "دوست")}</b> عزیز!`,
+    "به 📦 <b>رهگیر پست</b> خوش آمدی",
     "",
-    "<blockquote>📦 مرسوله‌های پستی‌ت رو ثبت کن؛ خودم هر روز ساعت ۸:۳۰ چک می‌کنم و هر تغییری باشه خبر می‌دم.</blockquote>",
+    "<blockquote>🚚 مرسوله‌هات رو ثبت کن؛ من هر روز ساعت ۸:۳۰ همه رو چک می‌کنم و هر تغییری باشه، همون لحظه خبرت می‌کنم.</blockquote>",
     "",
-    "<blockquote expandable>💡 راهنمای سریع (کلیک کن)",
-    "📦 ثبت مرسوله: کد رهگیری و اسم صاحبش رو می‌پرسم",
-    "📊 گزارش امروز: چک همه + خلاصه‌ی وضعیت\n📋 در حال پیگیری: وضعیت هر مرسوله؛ روی هرکدوم بزنی جزئیات و مراحلش میاد",
-    "📜 تاریخچه: تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
-    "🔎 جستجو: بین همه‌ی مرسوله‌ها (اسم، کد، برچسب، وضعیت)\n🏷 برچسب: توی اسم #مشتری بنویس",
-    "📥 خروجی اکسل: فایل کامل مرسوله‌ها و مراحل",
-    "⚡ ثبت سریع: /add کد اسم</blockquote>",
+    "<blockquote expandable>💡 راهنمای سریع — بزن تا باز بشه",
+    "📦 <b>ثبت مرسوله</b> · کد رهگیری و اسم صاحبش رو می‌پرسم",
+    "📊 <b>گزارش امروز</b> · چک همه + خلاصه‌ی وضعیت",
+    "📋 <b>در حال پیگیری</b> · روی هر مرسوله بزنی، جزئیات و همه‌ی مراحلش میاد",
+    "📜 <b>تاریخچه</b> · تحویل‌شده‌ها؛ دیگه چک نمی‌شن ولی نگه داشته می‌شن",
+    "🔎 <b>جستجو</b> · بین همه‌ی مرسوله‌ها: اسم، کد، برچسب یا وضعیت",
+    "🏷 <b>برچسب</b> · توی اسم بنویس #مشتری تا بعداً راحت فیلتر کنی",
+    "📥 <b>خروجی اکسل</b> · فایل کامل مرسوله‌ها و ریز مراحل",
+    "⚡ <b>ثبت سریع</b> · /add کد اسم</blockquote>",
     "",
-    "یکی از بخش‌ها رو انتخاب کن 👇",
+    "👇 از منوی زیر شروع کن",
   ].join("\n");
 
 // ---------- platform APIs ----------
@@ -256,11 +280,11 @@ async function act(env, ctx, a, io) {
   };
   const detailView = (p, prefix = "") => {
     const all = p.events || [];
-    const evs = fit(all.slice(-12).reverse(), (e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(e.status)}${e.courier?.name ? `\n🛵 ${esc(e.courier.name)}` : ""}`, 3000);
+    const evs = fit(all.slice(-12).reverse(), (e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(String(e.status || "").slice(0, 200))}${e.courier?.name ? `\n🛵 ${esc(String(e.courier.name).slice(0, 60))}` : ""}`, 3000);
     const lines = [
       `${prefix}${icon(p)} <b>${esc(title(p))}</b>`,
       `🔢 <code>${p.code}</code>`,
-      "",
+      "━━━━━━━━━━━━━━━",
       p.expired ? "⌛ منقضی شد (۹۰ روز بدون تحویل)" : p.done ? "✅ تحویل شد" : "⏳ در حال پیگیری",
       p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
       p.at ? `🕒 ${esc(p.at)}` : null,
@@ -403,7 +427,7 @@ const parseCmd = (text) => {
 async function onTelegram(u, env, ctx) {
   const q = u.callback_query;
   const m = q ? q.message : u.message;
-  if (!m || !m.from || !TG_ALLOWED.includes(m.chat.id)) return;
+  if (!m || !m.from || !tgAllowed(env).includes(m.chat.id)) return;
   const chat = m.chat.id;
   if (q) {
     ctx.waitUntil(tg(env, "answerCallbackQuery", { callback_query_id: q.id })); // stops the button's spinner
@@ -424,7 +448,7 @@ async function onRubika(u, env, ctx) {
   const up = u.update || u;
   const m = up.new_message || up.inline_message;
   const chat = up.chat_id || m?.chat_id;
-  if (!chat || !RB_ALLOWED.includes(chat)) return;
+  if (!chat || !rbAllowed(env).includes(chat)) return;
   const io = rubikaIO(env, chat);
   const base = { chat, user: m?.sender_id || chat, rubika: true };
   if (up.type === "StartedBot") return act(env, ctx, { ...base, cmd: "start" }, io);
@@ -446,6 +470,7 @@ async function pollRubika(env, ctx) {
   if (now - lock < 55000) return; // a slow previous cron is still polling; don't process updates twice
   await env.KV.put("rb:lock", String(now), { expirationTtl: 120 });
   for (let i = 0; i < 5; i++) {
+    await env.KV.put("rb:lock", String(Date.now()), { expirationTtl: 120 }); // refresh the lock while we are alive
     const off = await env.KV.get("rb:offset");
     const r = await (await rb(env, "getUpdates", { limit: 50, ...(off && { offset_id: off }) })).json().catch(() => ({}));
     for (const u of r.data?.updates || []) {
@@ -472,7 +497,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === "/tg" && req.method === "POST") {
-      if (req.headers.get("x-telegram-bot-api-secret-token") !== (await hex(env.TG_TOKEN + "webhook")))
+      if (!eq(req.headers.get("x-telegram-bot-api-secret-token") || "", await webhookSecret(env)))
         return new Response("forbidden", { status: 403 });
       try {
         await onTelegram(await req.json(), env, ctx);
@@ -482,15 +507,38 @@ export default {
       return new Response("ok");
     }
     if (url.pathname.startsWith("/api/")) {
-      if (req.headers.get("authorization") !== `Bearer ${await hex(env.TG_TOKEN + "api")}`)
+      if (!eq(req.headers.get("authorization") || "", `Bearer ${await apiSecret(env)}`))
         return new Response("forbidden", { status: 403 });
       if (url.pathname === "/api/parcels") return Response.json((await allParcels(env)).filter((p) => !p.done));
       if (url.pathname === "/api/all") return Response.json(await allParcels(env));
       if (url.pathname === "/api/update" && req.method === "POST") {
-        for (const { key, ...patch } of await req.json()) {
-          if (!key?.startsWith("p:")) continue; // only parcel records are writable here
+        let rows;
+        try {
+          rows = await req.json();
+        } catch {
+          return new Response("bad json", { status: 400 });
+        }
+        if (!Array.isArray(rows)) return new Response("expected an array", { status: 400 });
+        // only the fields check.py is allowed to write, with sane types and sizes:
+        // a compromised or buggy caller must not be able to move a parcel to another
+        // chat, plant session state, or blow up a KV value with a huge events payload
+        const FIELDS = {
+          last: "number", fails: "number", locSince: "number", created: "number", doneAt: "number",
+          done: "boolean", expired: "boolean", lateNotified: "boolean",
+          status: "string", at: "string", loc: "string", stuckFor: "string",
+          events: "array", courier: "object",
+        };
+        for (const row of rows) {
+          const { key, ...patch } = row || {};
+          if (!key?.startsWith("p:") || JSON.stringify(patch).length > 200000) continue; // only parcel records, bounded size
+          const clean = {};
+          for (const [f, t] of Object.entries(FIELDS)) {
+            if (!(f in patch)) continue;
+            const v = patch[f];
+            if (t === "array" ? Array.isArray(v) && v.length <= 500 : t === "object" ? v === null || typeof v === "object" : typeof v === t) clean[f] = typeof v === "string" ? v.slice(0, 500) : v;
+          }
           const cur = await env.KV.get(key, "json");
-          if (cur) await env.KV.put(key, JSON.stringify({ ...cur, ...patch })); // skip if deleted meanwhile
+          if (cur) await env.KV.put(key, JSON.stringify({ ...cur, ...clean })); // skip if deleted meanwhile
         }
         return new Response("ok");
       }
@@ -498,6 +546,6 @@ export default {
     return new Response(VERSION);
   },
   async scheduled(event, env, ctx) {
-    if (env.RUBIKA_TOKEN && RB_ALLOWED.length) await pollRubika(env, ctx);
+    if (env.RUBIKA_TOKEN && rbAllowed(env).length) await pollRubika(env, ctx);
   },
 };
