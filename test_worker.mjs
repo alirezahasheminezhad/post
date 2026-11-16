@@ -325,4 +325,30 @@ assert.match(rbCalls[1].body.text, /در حال پیگیری/); // button "list"
 assert.match(rbCalls[1].body.text, /📷 عکس: https:\/\/t\/i\?a=1&b=2/); // plain text keeps the photo link
 assert.doesNotMatch(rbCalls[1].body.text, /</);
 await KV.delete(`p:${RB}:1234567890123`);
+
+// --- hardening regressions ---
+// /api/update: unknown fields are dropped (a patch cannot move a parcel to another chat or plant state)
+await KV.put(`p:${GROUP}:1234567890123`, JSON.stringify({ chat: GROUP, code: "1234567890123", note: "x", last: 1, done: false, fails: 0 }));
+await worker.fetch(new Request("https://w/api/update", { method: "POST", headers: API, body: JSON.stringify([{ key: `p:${GROUP}:1234567890123`, chat: 999, note: "hacked", last: 5, done: "yes" }]) }), env);
+const afterPatch = await KV.get(`p:${GROUP}:1234567890123`, "json");
+assert.equal(afterPatch.chat, GROUP);
+assert.equal(afterPatch.note, "x");
+assert.equal(afterPatch.last, 5); // a well-typed known field still applies
+assert.equal(afterPatch.done, false); // wrong type ("yes") is rejected, not stored
+assert.equal((await worker.fetch(new Request("https://w/api/update", { method: "POST", headers: API, body: "not json" }), env)).status, 400);
+assert.equal((await worker.fetch(new Request("https://w/api/update", { method: "POST", headers: API, body: "{}" }), env)).status, 400);
+await KV.delete(`p:${GROUP}:1234567890123`);
+
+// a dedicated API_SECRET replaces the token-derived secret (and the derived one stops working)
+{
+  const env2 = { ...env, API_SECRET: "s3cr3t-value" };
+  assert.equal((await worker.fetch(new Request("https://w/api/parcels", { headers: { authorization: "Bearer s3cr3t-value" } }), env2)).status, 200);
+  assert.equal((await worker.fetch(new Request("https://w/api/parcels", { headers: API }), env2)).status, 403);
+}
+
+// very long parcel names are capped so one parcel can never push a message past Telegram's limit
+await send("/add " + CODE + " " + "نام ".repeat(60));
+const capped = await KV.get(KEY, "json");
+assert.ok(capped && capped.note.length <= 80, capped?.note.length);
+await KV.delete(KEY);
 console.log("ok");
