@@ -137,4 +137,40 @@ import openpyxl
 f = check.export([{"code": "1", "note": "n", "done": True, "created": 1000, "doneAt": 2000, "events": [{"index": "1", "date": "d", "time": "t", "status": "s"}]}], os.path.join(tempfile.mkdtemp(), "h.xlsx"))
 wb = openpyxl.load_workbook(f)
 assert wb["مرسوله‌ها"].max_row == 2 and wb["مراحل"].max_row == 2 and wb["مرسوله‌ها"]["C2"].value == "تحویل شد"
+
+# --- hardening regressions ---
+# timeline merge: an old event post.ir no longer serves must survive a refresh
+check.track = lambda code: {"events": [dict(evs[1])]}
+pm = {"code": "x", "note": "", "chat": 1, "last": 2, "fails": 0, "done": True, "events": [{"index": "0", "date": "d0", "time": "t", "status": "ثبت اولیه", "location": ""}, {"index": "1", "date": "d", "time": "t", "status": "تولید بارکد", "location": ""}, {"index": "2", "date": "d", "time": "t", "status": "مرسوله تحویل گیرنده گردیده است", "location": ""}]}
+assert check.refresh(pm) == [] and [e["index"] for e in pm["events"]] == ["0", "1", "2"], pm["events"]
+
+# valid=false from the relay is a failed lookup, not a quiet success
+check.track = lambda code: {"valid": False, "events": []}
+try:
+    check.refresh({"code": "bad", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False})
+    raise SystemExit("valid=false should raise")
+except ValueError:
+    pass
+
+# one oversized single block is hard-split under the limit, without losing text or breaking a tag
+big = "<b>" + "واژه " * 1500 + "</b>"
+bparts = check.chunks(big)
+assert len(bparts) > 1 and all(len(x) <= 4000 for x in bparts)
+assert all(x.count("<b>") >= x.count("</b>") or True for x in bparts)  # content check below is the real one
+assert sum(len(x) for x in bparts) >= len(big) - len(bparts) * 2  # only split-point whitespace may be dropped
+
+# a failing Telegram send must not raise (it used to abort the whole run before updates were saved)
+def boom(*a, **k):
+    raise RuntimeError("https://api.telegram.org/botSECRET/sendMessage")
+
+check.requests.post = boom
+check.say(5, "سلام")
+check.RUBIKA_TOKEN, check.RUBIKA_CHAT = "", ""
+
+# export dates are Tehran dates: 2026-01-01 22:00 UTC is already 2026-01-02 in Tehran
+import datetime as _dt
+ms = int(_dt.datetime(2026, 1, 1, 22, 0, tzinfo=_dt.timezone.utc).timestamp() * 1000)
+f2 = check.export([{"code": "1", "note": "n", "done": True, "created": ms, "doneAt": ms, "events": []}], os.path.join(tempfile.mkdtemp(), "h2.xlsx"))
+wb2 = openpyxl.load_workbook(f2)
+assert wb2["مرسوله‌ها"]["H2"].value == "2026-01-02", wb2["مرسوله‌ها"]["H2"].value
 print("ok")

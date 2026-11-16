@@ -6,16 +6,27 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone, timedelta
 
 import requests
 
 from track import track
 
+try:
+    from zoneinfo import ZoneInfo
+
+    TEHRAN = ZoneInfo("Asia/Tehran")
+except Exception:  # no tzdata on the runner: Iran has had no DST since 2022, a fixed +03:30 is exact
+    TEHRAN = timezone(timedelta(hours=3, minutes=30))
+
 TG = os.environ.get("TG", "")
 WORKER = os.environ.get("WORKER_URL", "").rstrip("/")
 RUBIKA_TOKEN = os.environ.get("RUBIKA_TOKEN", "")
 RUBIKA_CHAT = os.environ.get("RUBIKA_CHAT", "")
-AUTH = {"Authorization": "Bearer " + hashlib.sha256((TG + "api").encode()).hexdigest()}
+# A dedicated WORKER_API_SECRET wins; the token-derived secret stays as a fallback so an
+# existing deployment keeps working until the new secret is set on both sides.
+_api_secret = os.environ.get("WORKER_API_SECRET") or hashlib.sha256((TG + "api").encode()).hexdigest()
+AUTH = {"Authorization": "Bearer " + _api_secret}
 DELIVERED = "تحویل گیرنده"
 DAY = 86400
 STUCK_DAYS, LATE_DAYS = 3, 10  # same city this long / not delivered this long after registering -> warn once
@@ -26,10 +37,41 @@ fa = lambda n: str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸�
 RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digits laid out right-to-left
 
 
+def _hard_split(part, limit):
+    """Split one oversized block: prefer the last newline/space before the limit, and never cut
+    inside an HTML tag or entity (back off to just after the previous '>' / ';')."""
+    out = []
+    while len(part) > limit:
+        cut = max(part.rfind("\n", 0, limit), part.rfind(" ", 0, limit))
+        if cut < limit // 2:
+            cut = limit
+        seg = part[:cut]
+        lt, gt = seg.rfind("<"), seg.rfind(">")
+        if lt > gt:  # inside a tag: end the piece just before it
+            seg = seg[:lt]
+        amp, semi = seg.rfind("&"), seg.rfind(";")
+        if amp > semi and len(seg) - amp < 10:  # inside an entity like &amp;
+            seg = seg[:amp]
+        if not seg:
+            seg = part[:limit]
+        out.append(seg)
+        part = part[len(seg):].lstrip("\n ")
+    if part:
+        out.append(part)
+    return out
+
+
 def chunks(text, limit=4000):
-    """Split at blank lines so each message stays under Telegram's 4096 limit without cutting a tag."""
+    """Split at blank lines so each message stays under Telegram's 4096 limit without cutting a tag.
+    A single block that is itself over the limit is hard-split instead of being sent oversized."""
     out, cur = [], ""
     for part in text.split("\n\n"):
+        if len(part) > limit:
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.extend(_hard_split(part, limit))
+            continue
         piece = part if not cur else cur + "\n\n" + part
         if len(piece) <= limit:
             cur = piece
@@ -55,10 +97,17 @@ def rubika(chat, text):
 
 
 def say(chat, text):
-    """text is Telegram HTML. Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only."""
+    """text is Telegram HTML. Telegram chats (numeric id) also get mirrored to the Rubika group; a Rubika chat id gets Rubika only.
+    A failed send never raises: one blocked chat must not abort the whole run (updates are saved
+    per parcel now, and a raised requests error would also leak the bot-token URL into the log)."""
     if str(chat).lstrip("-").isdigit():
         for part in chunks(text):
-            requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": part, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}, timeout=30).raise_for_status()
+            try:
+                r = requests.post(f"https://api.telegram.org/bot{TG}/sendMessage", json={"chat_id": chat, "text": part, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}, timeout=30)
+                if not r.ok:
+                    print("telegram send failed:", r.status_code, r.text[:100])
+            except Exception as e:  # type only, never repr: the URL in a requests error contains the token
+                print("telegram send failed:", type(e).__name__)
         if RUBIKA_TOKEN and RUBIKA_CHAT:
             rubika(RUBIKA_CHAT, text)
     elif RUBIKA_TOKEN:
@@ -102,7 +151,7 @@ def fmt(p, new):
         old = "\n\n".join(r(f"▫️ {esc(e['date'])} {esc(e['time'])}\n{esc(e['status'])}") for e in shown)
         if len(older) > len(shown):
             old += f"\n\n{RLM}… {fa(len(older) - len(shown))} مرحله‌ی قدیمی‌تر توی فایل اکسل هست."
-        out += ["", r("مراحل قبلی:"), f"<blockquote expandable>{old}</blockquote>"]
+        out += ["", r("🧭 مراحل قبلی:"), f"<blockquote expandable>{old}</blockquote>"]
     if p["done"]:
         out += ["", r("✅ <b>تحویل شد؛ پیگیری متوقف شد.</b>")]
     return "\n".join(out)
@@ -110,9 +159,17 @@ def fmt(p, new):
 
 def refresh(p):
     """Fetch the parcel, return events newer than p['last'] and update p."""
-    events = track(p["code"])["events"]
-    # the whole timeline is kept with the parcel (post.ir only serves ~6 months), so it can be exported later
-    p["events"] = [{**{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")}, **({"courier": courier(e)} if courier(e) else {})} for e in events]
+    data = track(p["code"])
+    if data.get("valid") is False:  # the relay found no such parcel: a failed lookup, not a quiet success
+        raise ValueError("tracking code not found (valid=false)")
+    events = data["events"]
+    fresh = [{**{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")}, **({"courier": courier(e)} if courier(e) else {})} for e in events]
+    # the whole timeline is kept with the parcel (post.ir only serves ~6 months), so it can be exported later:
+    # merge by index, never replace — events post.ir has already dropped must survive in our copy
+    merged = {str(e["index"]): e for e in p.get("events") or []}
+    for e in fresh:
+        merged[str(e["index"])] = e
+    p["events"] = [merged[k] for k in sorted(merged, key=lambda i: int(i))]
     p["courier"] = next((e["courier"] for e in reversed(p["events"]) if e.get("courier")), None)
     new = sorted((e for e in events if int(e["index"]) > p["last"]), key=lambda e: int(e["index"]))
     if new:
@@ -139,7 +196,7 @@ def alerts(p):
     """One-time messages: stuck in one place (once per place), registered too long ago (once)."""
     out = []
     stuck, late = warnings(p)
-    head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>"
+    head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{esc(p['code'])}</code>"
     if stuck and p.get("stuckFor") != p["loc"]:
         p["stuckFor"] = p["loc"]
         out.append(f"{RLM}⚠️ <b>مرسوله گیر کرده؟</b>\n{head}\n\n<blockquote>{RLM}📍 {esc(p['loc'])}\n{RLM}⏳ {fa(stuck)} روزه تغییر محل نداشته\n{RLM}🕒 {esc(p.get('at', ''))}</blockquote>")
@@ -165,7 +222,7 @@ def summary(ps, changed):
     """One daily overview per chat (Telegram HTML): counts, then every parcel in its own block."""
     ok = [p for p in ps if not p["done"]]
     gone = [p for p in ps if p["done"]]
-    lines = ["📊 <b>گزارش روزانه</b>", "", f"⏳ در راه: <b>{fa(len(ok))}</b>", f"🔔 تغییر امروز: <b>{fa(len(changed))}</b>", f"✅ تحویل/پایان: <b>{fa(len(gone))}</b>"]
+    lines = ["📊 <b>گزارش روزانه‌ی رهگیر پست</b>", "━━━━━━━━━━━━━━━", f"⏳ در راه: <b>{fa(len(ok))}</b>  ·  🔔 تغییر امروز: <b>{fa(len(changed))}</b>  ·  ✅ تحویل/پایان: <b>{fa(len(gone))}</b>"]
     for p in ok + gone:
         ic = "⌛" if p.get("expired") else "✅" if p["done"] else "⏳"
         box = [f"{ic} <b>{esc(p['note'] or 'مرسوله')}</b>", f"🔢 <code>{p['code']}</code>", f"📍 {esc(p.get('status') or 'هنوز استعلام نشده')}"]
@@ -199,7 +256,7 @@ def export(parcels, path="history/history.xlsx"):
     ev = wb.create_sheet("مراحل")
     ev.sheet_view.rightToLeft = True
     ev.append(["کد رهگیری", "صاحب", "ردیف", "تاریخ", "ساعت", "وضعیت", "محل", "نامه‌رسان"])
-    day = lambda ms: time.strftime("%Y-%m-%d", time.gmtime(ms / 1000)) if ms else ""
+    day = lambda ms: datetime.fromtimestamp(ms / 1000, tz=TEHRAN).strftime("%Y-%m-%d") if ms else ""  # Tehran dates, not UTC
     for p in sorted(parcels, key=lambda x: x.get("created", 0)):
         state = "منقضی" if p.get("expired") else "تحویل شد" if p.get("done") else "در حال پیگیری"
         evs = p.get("events") or []
@@ -216,12 +273,18 @@ def export(parcels, path="history/history.xlsx"):
 
 
 def send_file(to, path, caption):
-    """Telegram gets the file; a Rubika chat (ids start with a letter) gets a pointer, since file upload there is unverified."""
-    if to.lstrip("-").isdigit():
-        with open(path, "rb") as f:
-            requests.post(f"https://api.telegram.org/bot{TG}/sendDocument", data={"chat_id": to, "caption": caption}, files={"document": f}, timeout=60).raise_for_status()
-    elif RUBIKA_TOKEN:
-        requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": to, "text": caption + "\nhttps://github.com/alirezahasheminezhad/post/raw/main/" + path}, timeout=30)
+    """Telegram gets the file itself. A Rubika chat (ids start with a letter) gets an honest note:
+    file upload there is unverified, and the old raw-GitHub link never worked because the repo is private."""
+    try:
+        if to.lstrip("-").isdigit():
+            with open(path, "rb") as f:
+                r = requests.post(f"https://api.telegram.org/bot{TG}/sendDocument", data={"chat_id": to, "caption": caption}, files={"document": f}, timeout=60)
+            if not r.ok:
+                print("telegram document failed:", r.status_code)
+        elif RUBIKA_TOKEN:
+            requests.post(f"https://botapi.rubika.ir/v3/{RUBIKA_TOKEN}/sendMessage", json={"chat_id": to, "text": caption + "\n\n📄 فایل اکسل ساخته و در تاریخچه ذخیره شد. برای دریافت خودِ فایل، در تلگرام /export رو بزن."}, timeout=30)
+    except Exception as e:  # type only: a requests error can embed the token URL
+        print("send_file failed:", type(e).__name__)
 
 
 ETA = 60  # seconds the progress bar takes to fill; the Worker passes t0 (ms) so queue time counts
@@ -298,6 +361,20 @@ def run():
     parcels = requests.get(f"{WORKER}/api/parcels", headers=AUTH, timeout=30).json()
     print(len(parcels), "active parcels, only_new =", only_new, "force =", force, "code =", code or "-")
     updates, finished, changed, seen, failed = [], False, [], [], 0
+
+    def push(rows):
+        """Save state back to the Worker. Never raises (type-only log: no token-bearing URLs);
+        returns False so the caller can keep the rows for one end-of-run retry."""
+        if not rows:
+            return True
+        try:
+            r = requests.post(f"{WORKER}/api/update", headers=AUTH, json=rows, timeout=30)
+            if r.ok:
+                return True
+            print("api/update failed:", r.status_code)
+        except Exception as e:
+            print("api/update failed:", type(e).__name__)
+        return False
     for p in parcels:
         if code and p["code"] != code:
             continue
@@ -327,18 +404,28 @@ def run():
             finished = finished or p["done"]
         seen.append(p)
         print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
-        updates.append({k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "courier", "loc", "locSince", "stuckFor", "lateNotified", "created", "doneAt", "expired") if k in p})
-    if updates:
-        requests.post(f"{WORKER}/api/update", headers=AUTH, json=updates, timeout=30).raise_for_status()
+        row = {k: p[k] for k in ("key", "last", "done", "fails", "status", "at", "events", "courier", "loc", "locSince", "stuckFor", "lateNotified", "created", "doneAt", "expired") if k in p}
+        # save each parcel as soon as it is done: a crash or a failed send later in the run
+        # must not lose this parcel's state and re-notify its changes on the next run
+        if not push([row]):
+            updates.append(row)
+    if updates and not push(updates):  # one retry for whatever could not be saved inline
+        print("warning:", len(updates), "parcel updates could not be saved")
     if report:
         for chat in sorted({p["chat"] for p in seen}, key=str):
             if not env("TO") or str(chat) == env("TO"):
-                say(chat, summary([p for p in seen if p["chat"] == chat], [p for p in changed if p["chat"] == chat]))
+                try:
+                    say(chat, summary([p for p in seen if p["chat"] == chat], [p for p in changed if p["chat"] == chat]))
+                except Exception as e:
+                    print("summary failed:", type(e).__name__)
     if finished or env("EXPORT") == "1":  # refresh the downloadable history whenever something was delivered
-        path = export(requests.get(f"{WORKER}/api/all", headers=AUTH, timeout=30).json())
-        print("exported", path)
-        if env("EXPORT") == "1" and env("TO"):
-            send_file(env("TO"), path, "📥 خروجی اکسل مرسوله‌ها")
+        try:
+            path = export(requests.get(f"{WORKER}/api/all", headers=AUTH, timeout=30).json())
+            print("exported", path)
+            if env("EXPORT") == "1" and env("TO"):
+                send_file(env("TO"), path, "📥 خروجی اکسل مرسوله‌ها")
+        except Exception as e:
+            print("export failed:", type(e).__name__)
     return len(seen), len(changed), failed
 
 
