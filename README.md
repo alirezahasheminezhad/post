@@ -29,8 +29,8 @@ Rubika poller ────┘         │ dispatch (workflow_dispatch)
 ```
 
 - **worker.mjs** — وب‌هوک تلگرام (`/tg`)، poller روبیکا (cron هر دقیقه)، منوها و دکمه‌ها، API محافظت‌شده برای Action. پیام‌ها خودکار زیر سقف ۴۰۹۶ کاراکتر تلگرام بسته‌بندی می‌شوند.
-- **check.py** — استعلام روزانه/درخواستی، پیام تغییر/هشدار/گزارش، ساخت اکسل. پیام‌های بلند در مرز بلوک‌ها تقسیم می‌شوند تا HTML نشکند.
-- **track.py** — حل کپچای post.ir با ddddocr از طریق relay (تا ۸ تلاش).
+- **check.py** — استعلام روزانه/درخواستی، پیام تغییر/هشدار/گزارش، ساخت اکسل. پیام‌های بلند در مرز بلوک‌ها تقسیم می‌شوند تا HTML نشکند. خطای ارسال به یک چت، اجرای بقیه را متوقف نمی‌کند و وضعیت هر مرسوله همان لحظه ذخیره می‌شود. تایم‌لاین کامل هر مرسوله با نتایج تازه **ادغام** می‌شود (نه جایگزینی) تا مراحل قدیمی‌تر از ۶ ماه هم در اکسل بمانند. تاریخ‌های اکسل به وقت تهران‌اند.
+- **track.py** — حل کپچای post.ir با ddddocr از طریق relay (تا ۸ تلاش، با backoff؛ هر تلاش کامل محافظت شده و کد نامعتبر با `valid: false` خطا حساب می‌شود).
 
 ## فایل‌ها
 
@@ -45,9 +45,10 @@ Rubika poller ────┘         │ dispatch (workflow_dispatch)
 ## راه‌اندازی
 
 1. **Secrets ریپو:** `TELEGRAM_TOKEN`، `RUBIKA_TOKEN`، `CF_API_TOKEN` (Workers Scripts: Edit)، و در Worker: `TG_TOKEN`، `GH_PAT` (Actions read+write)، `RUBIKA_TOKEN`.
-2. **Worker:** یک KV namespace بسازید و با نام `KV` bind کنید؛ `worker.mjs` را deploy کنید (ورک‌فلوی `deploy-worker` با هر push روی `worker.mjs` این کار را خودکار می‌کند).
+2. **Worker:** یک KV namespace بسازید و با نام `KV` bind کنید؛ `worker.mjs` را deploy کنید (ورک‌فلوی `deploy-worker` با هر push روی `worker.mjs` این کار را خودکار می‌کند). نمونه‌ی پیکربندی کامل در `wrangler.toml.example` است.
 3. **Webhook:** ورک‌فلوی `webhook` را با URL ورکر اجرا کنید تا وب‌هوک و منوی دستورات تلگرام تنظیم شود.
-4. **گروه‌ها:** شناسه چت‌های مجاز در `TG_ALLOWED` / `RB_ALLOWED` در `worker.mjs` و `RUBIKA_CHAT` در `check.yml`.
+4. **گروه‌ها:** شناسه چت‌های مجاز را می‌شود با متغیرهای Worker به نام `TG_ALLOWED` / `RB_ALLOWED` (جدا با کاما) تنظیم کرد؛ اگر تنظیم نشوند، مقادیر داخل `worker.mjs` استفاده می‌شوند. `RUBIKA_CHAT` در `check.yml` است.
+5. **سکرت‌های مستقل (پیشنهادی):** در Worker دو secret به نام `WEBHOOK_SECRET` و `API_SECRET` بگذارید تا سکرت وب‌هوک و API بدون عوض کردن توکن بات قابل چرخش باشند؛ تا وقتی تنظیم نشده‌اند، مقدار مشتق از توکن استفاده می‌شود. اگر `API_SECRET` را گذاشتید، همان مقدار را در سکرت ریپو به نام `WORKER_API_SECRET` هم بگذارید.
 
 ## تست
 
@@ -55,6 +56,8 @@ Rubika poller ────┘         │ dispatch (workflow_dispatch)
 node test_worker.mjs     # تست ورکر (KV/Telegram/GitHub شبیه‌سازی می‌شوند)
 python test_check.py     # تست موتور استعلام (نیاز: requests, openpyxl)
 ```
+
+هر دو تست روی هر push و Pull Request هم خودکار اجرا می‌شوند (ورک‌فلوی `test`) و ورک‌فلوی چک روزانه هم قبل از دست زدن به مرسوله‌های واقعی، هر دو را اجرا می‌کند. وابستگی‌های پایتون pin شده‌اند و Dependabot به‌صورت هفتگی آپدیت پیشنهاد می‌دهد.
 
 ## دستورات ربات
 
