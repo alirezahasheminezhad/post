@@ -17,15 +17,21 @@ permissions: { contents: write }
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11", cache: pip }
       - run: pip install -r requirements.txt
+      - name: Self-test before touching real parcels
+        run: |
+          python test_check.py
+          node test_worker.mjs
       - run: python check.py
         env:
           TG: ${{ secrets.TELEGRAM_TOKEN }}
           WORKER_URL: https://post-tracker.ezaccess14ea188.workers.dev
+          WORKER_API_SECRET: ${{ secrets.WORKER_API_SECRET }}
           ONLY_NEW: ${{ inputs.only_new }}
           FORCE: ${{ inputs.force }}
           CODE: ${{ inputs.code }}
@@ -40,4 +46,12 @@ jobs:
       - name: Save history
         run: |
           git config user.name "post-tracker"; git config user.email "noreply@github.com"
-          mkdir -p history; git add history && (git diff --cached --quiet || (git commit -qm "history: update" && git pull -q --rebase && git push -q))
+          mkdir -p history; git add history
+          if git diff --cached --quiet; then echo "history unchanged"; exit 0; fi
+          git commit -qm "history: update"
+          for i in 1 2 3; do
+            git pull -q --rebase && git push -q && exit 0
+            echo "push attempt $i raced another run; retrying"
+            sleep 5
+          done
+          echo "could not push history after 3 attempts" >&2; exit 1
