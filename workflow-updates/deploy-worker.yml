@@ -1,0 +1,35 @@
+name: deploy-worker
+# Publishes worker.mjs to Cloudflare whenever it changes. Needs repo secret CF_API_TOKEN (Workers Scripts: Edit).
+# Bindings (KV) and secrets (TG_TOKEN, GH_PAT, RUBIKA_TOKEN) stay as they are in the dashboard (keep_bindings).
+on:
+  push: { branches: [main], paths: [worker.mjs] }
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ACC: 32902fcf4206499f4c34fb8966507e44
+      NAME: post-tracker
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: node test_worker.mjs
+      - name: Upload script
+        run: |
+          API="https://api.cloudflare.com/client/v4/accounts/$ACC/workers/scripts/$NAME"
+          META='{"main_module":"worker.mjs","compatibility_date":"2025-01-01","keep_bindings":["kv_namespace","secret_text","plain_text","secret_key"]}'
+          curl -sS -X PUT "$API" -H "Authorization: Bearer $CF_API_TOKEN" \
+            -F "metadata=$META;type=application/json" -F "worker.mjs=@worker.mjs;type=application/javascript+module" | tee out.json | jq -c '{success, errors}'
+          jq -e .success out.json >/dev/null
+      - name: Cron every minute (Rubika polling)
+        run: |
+          curl -sS -X PUT "https://api.cloudflare.com/client/v4/accounts/$ACC/workers/scripts/$NAME/schedules" -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H 'content-type: application/json' -d '[{"cron":"* * * * *"}]' | tee cron.json | jq -c '{success, errors}'
+          jq -e .success cron.json >/dev/null
+      - name: Check live version
+        run: |
+          sleep 5
+          want=$(grep -o 'post-tracker 20[0-9-]* [a-z+-]*' worker.mjs | head -1)
+          got=$(curl -s https://post-tracker.ezaccess14ea188.workers.dev/)
+          echo "want: $want | live: $got"; [ "$got" = "$want" ]
