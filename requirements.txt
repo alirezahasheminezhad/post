@@ -1,3 +1,6 @@
-requests
-ddddocr
-openpyxl
+# Pinned / bounded on purpose: the daily check must not break silently on an upstream release.
+# Dependabot (.github/dependabot.yml) proposes bumps; the test workflow gates them.
+requests==2.32.3
+openpyxl==3.1.5
+Pillow>=11,<12
+ddddocr>=1.5,<2
