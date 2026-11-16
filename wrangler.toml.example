@@ -1,0 +1,18 @@
+# Example only — the live Worker is deployed by .github/workflows/deploy-worker.yml
+# (Cloudflare API, keep_bindings). This file documents the intended configuration so the
+# environment can be rebuilt from the repo; copy it to wrangler.toml for local dev.
+name = "post-tracker"
+main = "worker.mjs"
+compatibility_date = "2025-01-01"
+
+# Bind a KV namespace and bind it as KV:
+# [[kv_namespaces]]
+# binding = "KV"
+# id = "<your-kv-namespace-id>"
+
+# Secrets (wrangler secret put): TG_TOKEN, GH_PAT, RUBIKA_TOKEN
+# Optional, recommended: WEBHOOK_SECRET, API_SECRET (independent rotation),
+# and the plain vars TG_ALLOWED / RB_ALLOWED (comma-separated chat ids).
+
+[triggers]
+crons = ["* * * * *"] # every minute: Rubika polling
