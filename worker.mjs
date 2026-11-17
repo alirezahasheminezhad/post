@@ -14,7 +14,7 @@ const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
 const STUCK = 3, LATE = 10; // days: same place / not delivered yet (same limits as check.py)
 const NOTE_MAX = 80; // a parcel name longer than this can push a whole message past Telegram's 4096 cap
-const VERSION = "post-tracker 2026-11-16 harden-polish"; // shown at GET / so we can tell which code is live
+const VERSION = "post-tracker 2026-11-17 kv-lock-free"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
@@ -464,25 +464,33 @@ async function onRubika(u, env, ctx) {
   return act(env, ctx, { ...base, cmd, args }, io);
 }
 
+// A KV lock here cost ~6 puts per cron tick (~8k/day); the free plan allows 1000 puts/day, so the
+// whole account got blocked. Overlap guard is in-memory now; KV is written only when the offset moves.
+// shortcut: guard is per isolate, so a cron tick running >60s in another isolate could re-read the same updates; upgrade to a Durable Object lock if that ever shows up.
+let rbBusy = false;
 async function pollRubika(env, ctx) {
-  const now = Date.now();
-  const lock = Number(await env.KV.get("rb:lock")) || 0;
-  if (now - lock < 55000) return; // a slow previous cron is still polling; don't process updates twice
-  await env.KV.put("rb:lock", String(now), { expirationTtl: 120 });
-  for (let i = 0; i < 5; i++) {
-    await env.KV.put("rb:lock", String(Date.now()), { expirationTtl: 120 }); // refresh the lock while we are alive
-    const off = await env.KV.get("rb:offset");
-    const r = await (await rb(env, "getUpdates", { limit: 50, ...(off && { offset_id: off }) })).json().catch(() => ({}));
-    for (const u of r.data?.updates || []) {
-      try {
-        await onRubika(u, env, ctx);
-      } catch (e) {
-        console.log("rubika handler error", e);
+  if (rbBusy) return; // a slow previous cron is still polling; don't process updates twice
+  rbBusy = true;
+  try {
+    let off = await env.KV.get("rb:offset");
+    for (let i = 0; i < 5; i++) {
+      const r = await (await rb(env, "getUpdates", { limit: 50, ...(off && { offset_id: off }) })).json().catch(() => ({}));
+      for (const u of r.data?.updates || []) {
+        try {
+          await onRubika(u, env, ctx);
+        } catch (e) {
+          console.log("rubika handler error", e);
+        }
       }
+      const next = r.data?.next_offset_id;
+      if (next && next !== off) {
+        await env.KV.put("rb:offset", next);
+        off = next;
+      }
+      if (i < 4) await new Promise((res) => setTimeout(res, 10000)); // the cron fires once a minute; poll a few times inside it
     }
-    const next = r.data?.next_offset_id;
-    if (next && next !== off) await env.KV.put("rb:offset", next);
-    if (i < 4) await new Promise((res) => setTimeout(res, 10000)); // the cron fires once a minute; poll a few times inside it
+  } finally {
+    rbBusy = false;
   }
 }
 
