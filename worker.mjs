@@ -14,7 +14,7 @@ const BOT = "posttrackerkalandar_bot";
 const DAY = 864e5;
 const STUCK = 3, LATE = 10; // days: same place / not delivered yet (same limits as check.py)
 const NOTE_MAX = 80; // a parcel name longer than this can push a whole message past Telegram's 4096 cap
-const VERSION = "post-tracker 2026-11-17 kv-lock-free"; // shown at GET / so we can tell which code is live
+const VERSION = "post-tracker 2026-11-18 kv-idle-free"; // shown at GET / so we can tell which code is live
 
 // ---------- small helpers ----------
 const hex = async (s) =>
@@ -484,8 +484,8 @@ async function pollRubika(env, ctx) {
       }
       const next = r.data?.next_offset_id;
       if (next && next !== off) {
-        await env.KV.put("rb:offset", next);
         off = next;
+        if (r.data.updates?.length) await env.KV.put("rb:offset", next); // idle polls never write, even if Rubika moves the offset on its own
       }
       if (i < 4) await new Promise((res) => setTimeout(res, 10000)); // the cron fires once a minute; poll a few times inside it
     }

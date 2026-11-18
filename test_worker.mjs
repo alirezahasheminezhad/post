@@ -315,6 +315,19 @@ globalThis.setTimeout = (f) => realSetTimeout(f, 0); // skip the 10s waits betwe
 await worker.scheduled({}, rbEnv, { waitUntil() {} });
 globalThis.setTimeout = realSetTimeout;
 assert.equal(await KV.get("rb:offset"), "n1");
+{
+  // idle polls (no updates) must not write to KV, even when Rubika hands back a new offset: free plan = 1000 puts/day
+  const realPut = KV.put;
+  let puts = 0;
+  KV.put = async (...a) => (puts++, realPut.apply(KV, a));
+  globalThis.fetch = async () => Response.json({ data: { updates: [], next_offset_id: "n2" } });
+  globalThis.setTimeout = (f) => realSetTimeout(f, 0);
+  await worker.scheduled({}, rbEnv, { waitUntil() {} });
+  globalThis.setTimeout = realSetTimeout;
+  KV.put = realPut;
+  assert.equal(puts, 0);
+  assert.equal(await KV.get("rb:offset"), "n1");
+}
 assert.equal(rbCalls.length, 2); // stranger ignored
 assert.equal(rbCalls[0].body.chat_id, RB);
 assert.match(rbCalls[0].body.text, /\/add/);
