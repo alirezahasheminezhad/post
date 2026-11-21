@@ -22,7 +22,7 @@ Rubika poller ────┘         │ dispatch (workflow_dispatch)
                    GitHub Action (check.yml)
                             │
                             ▼
-                    check.py ──► track.py ──► track.rahgir.app ──► post.ir
+                    check.py ──► track.py ──► radgir.app ──► post.ir
                     (ddddocr کپچا را حل می‌کند; خودِ post.ir آی‌پی غیرایرانی را رد می‌کند)
                             │
                             └─► /api/update روی Worker (نتایج برمی‌گردد به KV)

@@ -1,4 +1,4 @@
-"""Look up an Iran Post parcel via track.rahgir.app, which relays the post.ir captcha + lookup
+"""Look up an Iran Post parcel via radgir.app (formerly track.rahgir.app), which relays the post.ir captcha + lookup
 (post.ir itself drops connections from non-Iranian IPs, so GitHub Actions cannot reach it)."""
 import base64
 import io
@@ -8,7 +8,9 @@ import time
 
 import requests
 
-ROOT = "https://track.rahgir.app"
+# shortcut: the new host layout is unverified (rahgir.app moved to radgir.app), so try both; drop the loser once one is confirmed
+ROOTS = ["https://track.radgir.app", "https://radgir.app"]
+ROOT = ROOTS[0]
 BASE = ROOT + "/post"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -34,9 +36,22 @@ def _pause(attempt: int) -> None:
     time.sleep(min(2 * attempt, 10) + random.uniform(0, 1))
 
 
+def _pick_root(s: requests.Session) -> None:
+    """Use the first host whose get_captcha answers with JSON."""
+    global ROOT, BASE
+    for root in ROOTS:
+        try:
+            if s.get(f"{root}/post/get_captcha", timeout=20).json().get("image"):
+                ROOT, BASE = root, root + "/post"
+                return
+        except Exception:
+            continue
+
+
 def track(code: str, tries: int = 8) -> dict:
     s = requests.Session()
     s.headers.update(HEADERS)
+    _pick_root(s)
     err = "captcha not solved"
     for attempt in range(1, tries + 1):
         # the whole attempt is guarded: a malformed JSON body, a dropped image download or a
