@@ -39,7 +39,14 @@ const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
 // Rubika has no HTML: keep the text and link targets, drop the tags
 const courierLine = (c) => (c && (c.name || c.img) ? `🛵 نامه‌رسان: <b>${esc(String(c.name || "—").slice(0, 60))}</b>${c.img ? ` · <a href="${esc(c.img)}">📷 عکس</a>` : ""}` : null);
-const codeIn = (t) => norm(t).match(/(?<!\d)(\d{24}|\d{14}|\d{13})(?!\d)/)?.[1]; // a tracking code anywhere in a message
+// shortcut: 22 digits is the one Tipax contract-number length seen so far; other lengths still need /add
+// the question a quoted bot message was asking, rebuilt from its text (see the guided prompts in act)
+const stateFromPrompt = (t) => {
+  if (t.includes("کد رهگیری مرسوله رو بفرست")) return { step: "code" };
+  const code = t.match(/🔢\s*([A-Za-z0-9]{6,30})/)?.[1] || t.match(/کد\s+([A-Za-z0-9]{6,30})\s+رو پیدا/)?.[1];
+  return code && t.includes("مال کیه") ? { step: "note", code } : null;
+};
+const codeIn = (t) => norm(t).match(/(?<!\d)(\d{24}|\d{22}|\d{14}|\d{13})(?!\d)/)?.[1]; // a tracking code anywhere in a message
 const parseNote = (t) => ({ tags: [...new Set([...t.matchAll(/#(\S+)/g)].map((x) => x[1].slice(0, 12)))].slice(0, 5), note: t.replace(/#\S+/g, "").replace(/\s+/g, " ").trim().slice(0, NOTE_MAX) });
 const plain = (s) =>
   s.replace(/<\/blockquote>/g, "\n").replace(/<a href="([^"]*)">([^<]*)<\/a>/g, "$2: $1").replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
@@ -327,7 +334,10 @@ async function act(env, ctx, a, io) {
   };
 
   if (a.text !== undefined) { // plain text: continue a guided question, otherwise (Rubika private only) show the menu
-    const st = await env.KV.get(sk, "json");
+    let st = await env.KV.get(sk, "json");
+    // KV can answer "nothing" for up to a minute after the question was stored (a read cached at another location);
+    // an answer quoting the bot's own question carries the same information
+    if (!st && a.replyText) st = stateFromPrompt(a.replyText);
     if (!st) {
       const found = codeIn(a.text); // a message that contains a tracking code: offer to register it
       if (found) {
@@ -355,7 +365,7 @@ async function act(env, ctx, a, io) {
     }
     const code = norm(a.text);
     return validAny(code)
-      ? ask("این مرسوله مال کیه؟ اسم یا توضیح بنویس (یا /skip).", { step: "note", code }, "مثلاً آقای فلانی")
+      ? ask(`🔢 <code>${code}</code>\nاین مرسوله مال کیه؟ اسم یا توضیح بنویس (یا /skip).`, { step: "note", code }, "مثلاً آقای فلانی")
       : ask("کد معتبر نیست؛ فقط حروف انگلیسی و عدد، بین ۶ تا ۳۰ کاراکتر. دوباره بفرست.", st, "کد رهگیری");
   }
   if (cmd === "skip") {
@@ -455,7 +465,7 @@ async function onTelegram(u, env, ctx) {
     return act(env, ctx, a, telegramIO(env, chat, a));
   }
   const text = m.text || "";
-  const a = { chat, user: m.from.id, name: m.from.first_name, replyTo: m.message_id };
+  const a = { chat, user: m.from.id, name: m.from.first_name, replyTo: m.message_id, replyText: m.reply_to_message?.from?.is_bot ? m.reply_to_message.text : undefined };
   if (!text.startsWith("/")) return act(env, ctx, { ...a, text }, telegramIO(env, chat, a));
   const { cmd, at, args } = parseCmd(text);
   if (at && at.toLowerCase() !== BOT) return; // a command meant for another bot in the group

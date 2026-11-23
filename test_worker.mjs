@@ -410,4 +410,20 @@ await press(`car:tipax:${TIP}`);
 assert.match(sent().text, /ثبت شد/);
 assert.equal((await KV.get(`p:${GROUP}:${TIP}`, "json")).carrier, "tipax");
 await KV.delete(`p:${GROUP}:${TIP}`);
+
+// KV answering "no question open" (stale cache) must not lose a reply to the bot's own question
+const sendReply = (text, quoted) => post({ message: { message_id: 51, chat: { id: GROUP }, from: ALI, text, reply_to_message: { from: { id: 1, is_bot: true }, text: quoted.replace(/<[^>]+>/g, "") } /* Telegram hands back the text without markup */ } });
+await send("/cancel"); // clear any state, then ask for the code
+await press("add");
+const askText = sent().text;
+await KV.delete(`s:${GROUP}:7`); // as if the stored question were invisible
+await sendReply(TIP, askText);
+assert.match(sent().text, /مال کیه/);
+const noteText = sent().text;
+await KV.delete(`s:${GROUP}:7`);
+await sendReply("رحیم", noteText);
+assert.match(sent().text, /کدوم شرکت/);
+await KV.delete(`s:${GROUP}:7`);
+await send(`کدم ${TIP}`); // a bare 22-digit code in a normal message is spotted too
+assert.match(sent().text, /پیدا کردم/);
 console.log("ok");
