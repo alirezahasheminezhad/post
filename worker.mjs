@@ -309,11 +309,13 @@ async function act(env, ctx, a, io) {
       ],
     };
   };
-  // last step of registering: which carrier is it? (buttons "car:post" / "car:tipax" resume from the saved state)
+  // last step of registering: which carrier is it? The owner text waits under its own key "cs:chat:code" and the code rides in the
+  // button data: reading the per-person state key back here returned a stale cached value from the previous step (KV caches reads ~60s)
   const pickCarrier = async (code, text) => {
-    if (await get(code)) { await env.KV.delete(sk); return io.send("این کد قبلاً ثبت شده.", MENU); }
-    await env.KV.put(sk, JSON.stringify({ step: "car", code, text }), { expirationTtl: 600 });
-    return io.send(`🔢 <code>${code}</code>\nاین مرسوله با کدوم شرکته؟`, [[{ text: CARRIER.post, data: "car:post", style: "primary" }, { text: CARRIER.tipax, data: "car:tipax", style: "primary" }]]);
+    await env.KV.delete(sk);
+    if (await get(code)) return io.send("این کد قبلاً ثبت شده.", MENU);
+    await env.KV.put(`cs:${chat}:${code}`, JSON.stringify({ text }), { expirationTtl: 600 });
+    return io.send(`🔢 <code>${code}</code>\nاین مرسوله با کدوم شرکته؟`, [[{ text: CARRIER.post, data: `car:post:${code}`, style: "primary" }, { text: CARRIER.tipax, data: `car:tipax:${code}`, style: "primary" }]]);
   };
   const add = async (code, text, carrier) => {
     await env.KV.delete(sk);
@@ -360,7 +362,7 @@ async function act(env, ctx, a, io) {
     const st = await env.KV.get(sk, "json");
     return st?.step === "note" ? pickCarrier(st.code, "") : io.send("الان سؤالی باز نیست که رد بشه.", MENU);
   }
-  if (cmd !== "car") await env.KV.delete(sk); // any other command abandons a half-finished question (the carrier button continues one)
+  await env.KV.delete(sk); // any other command abandons a half-finished question
 
   switch (cmd) {
     case "add": {
@@ -369,11 +371,12 @@ async function act(env, ctx, a, io) {
       return validAny(code) ? pickCarrier(code, args.slice(1).join(" ")) : io.send("کد باید فقط حروف انگلیسی و عدد، بین ۶ تا ۳۰ کاراکتر باشد.");
     }
     case "car": { // carrier button pressed: finish the registration saved in the session state
-      const st = await env.KV.get(sk, "json");
-      const carrier = args[0];
-      if (st?.step !== "car" || !CARRIER[carrier]) return io.send("این مرحله منقضی شده؛ دوباره /add رو بزن.", MENU);
-      if (carrier === "post" && !valid(st.code)) return io.send("کد پست باید ۱۳، ۱۴ یا ۲۴ رقم عدد باشد؛ اگر تیپاکسه همون دکمه رو بزن.");
-      return add(st.code, st.text, carrier);
+      const [carrier, c] = args;
+      const code = norm(c || "");
+      const st = await env.KV.get(`cs:${chat}:${code}`, "json");
+      if (!st || !CARRIER[carrier]) return io.send("این مرحله منقضی شده؛ دوباره /add رو بزن.", MENU);
+      if (carrier === "post" && !valid(code)) return io.send("کد پست باید ۱۳، ۱۴ یا ۲۴ رقم عدد باشد؛ اگر تیپاکسه همون دکمه رو بزن.");
+      return add(code, st.text, carrier);
     }
     case "list":
       return show(await listView("", (args[0] || "").replace(/^#/, "")));
