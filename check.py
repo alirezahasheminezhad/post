@@ -388,6 +388,8 @@ def run():
             print(p["code"], "lookup failed:", repr(e))
             p["fails"] += 1
             failed += 1
+            if only_new or force:  # someone is waiting on this lookup: show why it failed instead of a silent bar
+                say(p["chat"], f"⚠️ استعلام <code>{esc(p['code'])}</code> ناموفق بود:\n<code>{esc(str(e)[:200])}</code>")
             if p["fails"] == 3:  # tell once, not every run
                 say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:

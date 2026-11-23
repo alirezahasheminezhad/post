@@ -5,13 +5,15 @@ import requests
 from track import HEADERS, ROOTS, _pause
 
 URL = ROOTS[0] + "/tipax/track"
+# the browser sends these two and the relay may check them; the post lookup works without, this one is unverified
+HDR = {**HEADERS, "Origin": ROOTS[0], "Referer": ROOTS[0] + "/tipax/", "Accept": "*/*"}
 
 
 def track(code: str, tries: int = 3) -> dict:
     err = "no answer"
     for attempt in range(1, tries + 1):
         try:
-            r = requests.post(URL, json={"trackingCode": code, "searchType": "contract"}, headers=HEADERS, timeout=60)
+            r = requests.post(URL, json={"trackingCode": code, "searchType": "contract"}, headers=HDR, timeout=60)
             d = r.json()
             data = d.get("data")
             if not r.ok or not d.get("success") or not isinstance(data, dict) or "events" not in data:

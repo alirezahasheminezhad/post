@@ -397,4 +397,17 @@ await press("car:tipax:55555555"); // no open question for this code
 assert.match(sent().text, /منقضی/);
 await KV.delete(`p:${GROUP}:AB123456`);
 await KV.delete(`p:${GROUP}:98765432`);
+
+// the real 22-digit Tipax contract number through the button flow: add button -> code -> owner -> Tipax button
+const TIP = "5110020261123141926266";
+await press("add");
+await send(TIP);
+assert.match(sent().text, /مال کیه/);
+await send("رحیم");
+assert.match(sent().text, /کدوم شرکت/);
+assert.equal(sent().reply_markup.inline_keyboard[0][1].callback_data, `car:tipax:${TIP}`);
+await press(`car:tipax:${TIP}`);
+assert.match(sent().text, /ثبت شد/);
+assert.equal((await KV.get(`p:${GROUP}:${TIP}`, "json")).carrier, "tipax");
+await KV.delete(`p:${GROUP}:${TIP}`);
 console.log("ok");
