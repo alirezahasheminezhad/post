@@ -28,7 +28,8 @@ RUBIKA_CHAT = os.environ.get("RUBIKA_CHAT", "")
 # existing deployment keeps working until the new secret is set on both sides.
 _api_secret = os.environ.get("WORKER_API_SECRET") or hashlib.sha256((TG + "api").encode()).hexdigest()
 AUTH = {"Authorization": "Bearer " + _api_secret}
-DELIVERED = "تحویل گیرنده"
+# shortcut: the Tipax delivered wording is unverified (no delivered parcel seen yet); keep it narrow so "تحویل به تیپاکس یار" never ends tracking
+DELIVERED = ("تحویل گیرنده", "تحویل به گیرنده")
 DAY = 86400
 STUCK_DAYS, LATE_DAYS = 3, 10  # same city this long / not delivered this long after registering -> warn once
 MAX_AGE = 90 * DAY  # no delivery after this long: stop checking, keep in history
@@ -175,7 +176,7 @@ def refresh(p):
     new = sorted((e for e in events if int(e["index"]) > p["last"]), key=lambda e: int(e["index"]))
     if new:
         p["last"] = int(new[-1]["index"])
-        p["done"] = DELIVERED in new[-1]["status"]
+        p["done"] = any(k in new[-1]["status"] for k in DELIVERED)
         p["status"] = new[-1]["status"][:100]  # shown by /list
         p["at"] = f"{new[-1]['date']} {new[-1]['time']}"
     p["fails"] = 0
@@ -388,8 +389,7 @@ def run():
             p["fails"] += 1
             failed += 1
             if p["fails"] == 3:  # tell once, not every run
-                why = "رهگیری تیپاکس هنوز به سرویسی وصل نشده؛ ثبت شد ولی استعلامش فعلاً ممکن نیست." if p.get("carrier") == "tipax" else "احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم."
-                say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ {why}")
+                say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
         else:
             schedule(p)
             if not p["done"]:

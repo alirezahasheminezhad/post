@@ -181,4 +181,30 @@ assert [e["index"] for e in check.refresh(pt)] == ["1", "2"]
 check.track_tipax = lambda code: (_ for _ in ()).throw(AssertionError("tipax lookup used for a post parcel"))
 check.track = lambda code: {"events": evs}
 assert [e["index"] for e in check.refresh({"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False})] == ["1", "2"]
+# tipax.py against the real radgir answer (captured 2026-11-23): newest-first steps are renumbered oldest = 1
+import tipax
+
+class _R:
+    ok, status_code = True, 200
+    def json(self):
+        return {"success": True, "data": {"valid": True, "empty": False, "events": [
+            {"index": "1", "date": "1405/09/02", "time": "14:19:58", "status": "دریافت توسط تیپاکس یار مبدا", "location": "", "courier": None},
+            {"index": "2", "date": "1405/09/02", "time": "14:19:58", "status": "ثبت سفارش", "location": "نمایندگی : چابهارمکران", "courier": None}]}}
+
+tipax.requests.post = lambda *a, **k: _R()
+d = tipax.track("5110020261123141926266")
+assert [(e["index"], e["status"]) for e in d["events"]] == [("2", "دریافت توسط تیپاکس یار مبدا"), ("1", "ثبت سفارش")]
+check.track_tipax = tipax.track
+pt2 = {"code": "5110020261123141926266", "carrier": "tipax", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False}
+new = check.refresh(pt2)
+assert [e["status"] for e in new] == ["ثبت سفارش", "دریافت توسط تیپاکس یار مبدا"] and pt2["last"] == 2 and not pt2["done"]
+assert pt2["status"] == "دریافت توسط تیپاکس یار مبدا" and check.refresh(pt2) == []  # nothing new next time
+assert check.DELIVERED[1] not in "تحویل به تیپاکس یار مقصد"  # a hand-over between couriers must not end tracking
+tipax.requests.post = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+tipax._pause = lambda n: None
+try:
+    tipax.track("x")
+    raise SystemExit("expected failure")
+except RuntimeError:
+    pass
 print("ok")
