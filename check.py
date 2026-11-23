@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 from track import track
+from tipax import track as track_tipax
 
 try:
     from zoneinfo import ZoneInfo
@@ -159,7 +160,7 @@ def fmt(p, new):
 
 def refresh(p):
     """Fetch the parcel, return events newer than p['last'] and update p."""
-    data = track(p["code"])
+    data = (track_tipax if p.get("carrier") == "tipax" else track)(p["code"])  # no carrier = old record = Iran Post
     if data.get("valid") is False:  # the relay found no such parcel: a failed lookup, not a quiet success
         raise ValueError("tracking code not found (valid=false)")
     events = data["events"]

@@ -53,16 +53,20 @@ assert.equal(calls.length, 0);
 
 // quick add with Persian digits + bot suffix: stored, acknowledged with the menu, GitHub dispatched with only_new=1
 await send("/add@posttrackerkalandar_bot ۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱ آقای علی");
+assert.match(sent().text, /کدوم شرکت/); // nothing is stored until the carrier is picked
+assert.equal(await KV.get(KEY, "json"), null);
+assert.deepEqual(sent().reply_markup.inline_keyboard[0].map((b) => b.callback_data), ["car:post", "car:tipax"]);
+await press("car:post");
 const rec = await KV.get(KEY, "json");
 assert.ok(rec.created > 0);
-assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, note: "آقای علی", created: 0, tags: [], last: 0, done: false, fails: 0 });
+assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, carrier: "post", note: "آقای علی", created: 0, tags: [], last: 0, done: false, fails: 0 });
 assert.match(sent().text, /ثبت شد/);
 assert.ok(sent().reply_markup.inline_keyboard.length >= 2);
 assert.equal(dispatched(), "1");
 
 // bad / duplicate code
 await send("/add 123");
-assert.match(sent().text, /۱۳/);
+assert.match(sent().text, /۶/);
 await send("/add " + CODE);
 assert.match(sent().text, /قبلاً/);
 assert.equal([...store.keys()].filter((k) => k.startsWith("p:")).length, 1);
@@ -113,6 +117,8 @@ await send("۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰۰۹۱۱۱");
 assert.match(sent().text, /مال کیه/);
 assert.deepEqual(await KV.get(`s:${GROUP}:7`, "json"), { step: "note", code: CODE });
 await send("خانم محمدی");
+assert.deepEqual(await KV.get(`s:${GROUP}:7`, "json"), { step: "car", code: CODE, text: "خانم محمدی" });
+await press("car:post");
 assert.equal((await KV.get(KEY, "json")).note, "خانم محمدی");
 assert.equal(store.has(`s:${GROUP}:7`), false);
 assert.equal(dispatched(), "1");
@@ -133,6 +139,7 @@ assert.equal(calls.length, 0);
 await send("/add");
 await send(CODE);
 await send("/skip");
+await press("car:post");
 assert.equal((await KV.get(KEY, "json")).note, "");
 await press("add");
 assert.equal(sent().reply_markup.force_reply, true);
@@ -221,6 +228,7 @@ assert.match(sent().text, /قبلاً/);
 await KV.delete(`p:${GROUP}:1234567890123`);
 await KV.delete(KEY);
 await send(`/add ${CODE} احمد مومن #مشتری #فوری`);
+await press("car:post");
 const tagged = await KV.get(KEY, "json");
 assert.equal(tagged.note, "احمد مومن");
 assert.deepEqual(tagged.tags, ["مشتری", "فوری"]);
@@ -243,6 +251,7 @@ await send(`سلام این کدمه: ${"۰۵۲۶۴۰۵۱۸۰۰۰۳۳۳۷۲۰۰�
 assert.match(sent().text, /پیدا کردم/);
 assert.deepEqual(await KV.get(`s:${GROUP}:7`, "json"), { step: "note", code: CODE });
 await send("خانم رضایی #ویژه");
+await press("car:post");
 assert.deepEqual((await KV.get(KEY, "json")).tags, ["ویژه"]);
 await send(`کد ${CODE} دوباره`);
 assert.match(sent().text, /قبلاً ثبت/);
@@ -361,7 +370,28 @@ await KV.delete(`p:${GROUP}:1234567890123`);
 
 // very long parcel names are capped so one parcel can never push a message past Telegram's limit
 await send("/add " + CODE + " " + "نام ".repeat(60));
+await press("car:post");
 const capped = await KV.get(KEY, "json");
 assert.ok(capped && capped.note.length <= 80, capped?.note.length);
 await KV.delete(KEY);
+
+globalThis.fetch = async (url, o) => (calls.push({ url, method: url.split("/").pop(), body: JSON.parse(o.body) }), new Response(null, { status: 204 })); // the Rubika tests above replaced the plain recorder
+// carrier choice: Tipax is stored as such (any letters/digits code), shown in the list; post needs a 13/14/24-digit code; a stale button is refused
+await send("/add AB123456 بسته تیپاکسی");
+await press("car:tipax");
+const tip = await KV.get(`p:${GROUP}:AB123456`, "json");
+assert.equal(tip.carrier, "tipax");
+assert.match(sent().text, /تیپاکس/);
+await send("/list");
+assert.match(sent().text, /🚛 تیپاکس/);
+await send("/add 98765432");
+await press("car:post"); // an 8-digit code can't be an Iran Post code
+assert.match(sent().text, /۱۳/);
+assert.equal(await KV.get(`p:${GROUP}:98765432`, "json"), null);
+await press("car:tipax"); // the question is still open, so the right button still works
+assert.equal((await KV.get(`p:${GROUP}:98765432`, "json")).carrier, "tipax");
+await press("car:tipax"); // no open question any more
+assert.match(sent().text, /منقضی/);
+await KV.delete(`p:${GROUP}:AB123456`);
+await KV.delete(`p:${GROUP}:98765432`);
 console.log("ok");

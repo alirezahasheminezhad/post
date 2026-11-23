@@ -173,4 +173,12 @@ ms = int(_dt.datetime(2026, 1, 1, 22, 0, tzinfo=_dt.timezone.utc).timestamp() * 
 f2 = check.export([{"code": "1", "note": "n", "done": True, "created": ms, "doneAt": ms, "events": []}], os.path.join(tempfile.mkdtemp(), "h2.xlsx"))
 wb2 = openpyxl.load_workbook(f2)
 assert wb2["مرسوله‌ها"]["H2"].value == "2026-01-02", wb2["مرسوله‌ها"]["H2"].value
+# carrier routing: a Tipax parcel never touches the Iran Post lookup, a record without a carrier is Iran Post
+check.track = lambda code: (_ for _ in ()).throw(AssertionError("post lookup used for a tipax parcel"))
+check.track_tipax = lambda code: {"events": evs}
+pt = {"code": "AB123456", "carrier": "tipax", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False}
+assert [e["index"] for e in check.refresh(pt)] == ["1", "2"]
+check.track_tipax = lambda code: (_ for _ in ()).throw(AssertionError("tipax lookup used for a post parcel"))
+check.track = lambda code: {"events": evs}
+assert [e["index"] for e in check.refresh({"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False})] == ["1", "2"]
 print("ok")

@@ -30,7 +30,10 @@ const eq = (a, b) => {
   return d === 0;
 };
 const norm = (t) => t.replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660).trim();
-const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length);
+const valid = (c) => /^\d+$/.test(c) && [13, 14, 24].includes(c.length); // Iran Post code
+// shortcut: Tipax code format is unverified, so any 6-30 letters/digits passes; tighten once a real code is seen
+const validAny = (c) => valid(c) || /^[A-Za-z0-9]{6,30}$/.test(c);
+const CARRIER = { post: "📮 پست", tipax: "🚛 تیپاکس" };
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const fa = (n) => String(n).replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d]);
 const ago = (ms) => { const d = Math.floor((Date.now() - ms) / DAY); return d < 1 ? "امروز" : `${fa(d)} روز پیش`; };
@@ -239,7 +242,7 @@ async function act(env, ctx, a, io) {
     return [stuck >= STUCK ? `⚠️ ${fa(stuck)} روزه توی «${esc(p.loc)}» مونده` : null, late >= LATE ? `⏰ ${fa(late)} روز از ثبت گذشته، هنوز تحویل نشده` : null].filter(Boolean);
   };
   const brief = (p) =>
-    `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code>\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
+    `<blockquote>${icon(p)} <b>${esc(title(p))}</b>\n🔢 <code>${p.code}</code> · ${CARRIER[p.carrier] || CARRIER.post}\n${p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده"}` +
     `${p.at ? `\n🕒 ${esc(p.at)}` : ""}${courierLine(p.courier) ? `\n${courierLine(p.courier)}` : ""}${[tagLine(p), ...warns(p)].filter(Boolean).map((l) => `\n${l}`).join("")}${p.done && days(p) ? `\n${days(p)}` : ""}</blockquote>`;
   const open = (p) => [{ text: `🔍 ${p.note || p.code.slice(-8)}`, data: `v:${p.code}` }];
 
@@ -283,7 +286,7 @@ async function act(env, ctx, a, io) {
     const evs = fit(all.slice(-12).reverse(), (e) => `${fa(e.index)}) ${esc(e.date)} ${esc(e.time)}\n${esc(String(e.status || "").slice(0, 200))}${e.courier?.name ? `\n🛵 ${esc(String(e.courier.name).slice(0, 60))}` : ""}`, 3000);
     const lines = [
       `${prefix}${icon(p)} <b>${esc(title(p))}</b>`,
-      `🔢 <code>${p.code}</code>`,
+      `🔢 <code>${p.code}</code> · ${CARRIER[p.carrier] || CARRIER.post}`,
       "━━━━━━━━━━━━━━━",
       p.expired ? "⌛ منقضی شد (۹۰ روز بدون تحویل)" : p.done ? "✅ تحویل شد" : "⏳ در حال پیگیری",
       p.status ? `📍 ${esc(p.status)}` : "هنوز استعلام نشده",
@@ -306,12 +309,18 @@ async function act(env, ctx, a, io) {
       ],
     };
   };
-  const add = async (code, text) => {
+  // last step of registering: which carrier is it? (buttons "car:post" / "car:tipax" resume from the saved state)
+  const pickCarrier = async (code, text) => {
+    if (await get(code)) { await env.KV.delete(sk); return io.send("این کد قبلاً ثبت شده.", MENU); }
+    await env.KV.put(sk, JSON.stringify({ step: "car", code, text }), { expirationTtl: 600 });
+    return io.send(`🔢 <code>${code}</code>\nاین مرسوله با کدوم شرکته؟`, [[{ text: CARRIER.post, data: "car:post", style: "primary" }, { text: CARRIER.tipax, data: "car:tipax", style: "primary" }]]);
+  };
+  const add = async (code, text, carrier) => {
     await env.KV.delete(sk);
     const { note, tags } = parseNote(text);
     if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
-    await env.KV.put(key(code), JSON.stringify({ chat, code, note, tags, created: Date.now(), last: 0, done: false, fails: 0 }));
-    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}${tags.length ? `\n🏷 ${tags.map(esc).join(" · ")}` : ""}\n🔢 <code>${code}</code>`, MENU);
+    await env.KV.put(key(code), JSON.stringify({ chat, code, carrier, note, tags, created: Date.now(), last: 0, done: false, fails: 0 }));
+    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}${tags.length ? `\n🏷 ${tags.map(esc).join(" · ")}` : ""}\n🔢 <code>${code}</code> · ${CARRIER[carrier]}`, MENU);
     return go({ only_new: "1" }, "⏳ در حال استعلام مرسوله…");
   };
 
@@ -330,7 +339,7 @@ async function act(env, ctx, a, io) {
       const v = await findView(a.text.trim());
       return io.send(v.text, v.rows);
     }
-    if (st.step === "note") return add(st.code, a.text.trim());
+    if (st.step === "note") return pickCarrier(st.code, a.text.trim());
     if (st.step === "ren") {
       const p = await get(st.code);
       await env.KV.delete(sk);
@@ -343,21 +352,28 @@ async function act(env, ctx, a, io) {
       return io.send(v.text, v.rows);
     }
     const code = norm(a.text);
-    return valid(code)
+    return validAny(code)
       ? ask("این مرسوله مال کیه؟ اسم یا توضیح بنویس (یا /skip).", { step: "note", code }, "مثلاً آقای فلانی")
-      : ask("کد معتبر نیست؛ فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم. دوباره بفرست.", st, "کد رهگیری");
+      : ask("کد معتبر نیست؛ فقط حروف انگلیسی و عدد، بین ۶ تا ۳۰ کاراکتر. دوباره بفرست.", st, "کد رهگیری");
   }
   if (cmd === "skip") {
     const st = await env.KV.get(sk, "json");
-    return st?.step === "note" ? add(st.code, "") : io.send("الان سؤالی باز نیست که رد بشه.", MENU);
+    return st?.step === "note" ? pickCarrier(st.code, "") : io.send("الان سؤالی باز نیست که رد بشه.", MENU);
   }
-  await env.KV.delete(sk); // any other command abandons a half-finished question
+  if (cmd !== "car") await env.KV.delete(sk); // any other command abandons a half-finished question (the carrier button continues one)
 
   switch (cmd) {
     case "add": {
-      if (!args[0]) return ask("کد رهگیری مرسوله رو بفرست (۱۳، ۱۴ یا ۲۴ رقم) 🔢", { step: "code" }, "کد رهگیری");
+      if (!args[0]) return ask("کد رهگیری مرسوله رو بفرست 🔢", { step: "code" }, "کد رهگیری");
       const code = norm(args[0]);
-      return valid(code) ? add(code, args.slice(1).join(" ")) : io.send("کد باید فقط عدد و ۱۳، ۱۴ یا ۲۴ رقم باشد.");
+      return validAny(code) ? pickCarrier(code, args.slice(1).join(" ")) : io.send("کد باید فقط حروف انگلیسی و عدد، بین ۶ تا ۳۰ کاراکتر باشد.");
+    }
+    case "car": { // carrier button pressed: finish the registration saved in the session state
+      const st = await env.KV.get(sk, "json");
+      const carrier = args[0];
+      if (st?.step !== "car" || !CARRIER[carrier]) return io.send("این مرحله منقضی شده؛ دوباره /add رو بزن.", MENU);
+      if (carrier === "post" && !valid(st.code)) return io.send("کد پست باید ۱۳، ۱۴ یا ۲۴ رقم عدد باشد؛ اگر تیپاکسه همون دکمه رو بزن.");
+      return add(st.code, st.text, carrier);
     }
     case "list":
       return show(await listView("", (args[0] || "").replace(/^#/, "")));
