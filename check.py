@@ -388,7 +388,8 @@ def run():
             p["fails"] += 1
             failed += 1
             if p["fails"] == 3:  # tell once, not every run
-                say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم.")
+                why = "رهگیری تیپاکس هنوز به سرویسی وصل نشده؛ ثبت شد ولی استعلامش فعلاً ممکن نیست." if p.get("carrier") == "tipax" else "احتمالاً سرویس رهگیری مشکل داره و خودم دوباره تلاش می‌کنم."
+                say(p["chat"], f"⚠️ استعلام <code>{p['code']}</code> {esc(p['note'])} سه بار ناموفق بود؛ {why}")
         else:
             schedule(p)
             if not p["done"]:
