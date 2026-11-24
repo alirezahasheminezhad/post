@@ -61,7 +61,8 @@ const rec = await KV.get(KEY, "json");
 assert.ok(rec.created > 0);
 assert.deepEqual({ ...rec, created: 0 }, { chat: GROUP, code: CODE, carrier: "post", note: "آقای علی", created: 0, tags: [], last: 0, done: false, fails: 0 });
 assert.match(sent().text, /ثبت شد/);
-assert.ok(sent().reply_markup.inline_keyboard.length >= 2);
+assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1); // ack is merged into the progress message
+assert.deepEqual(calls.find((c) => c.method === "deleteMessages").body, { chat_id: GROUP, message_ids: [60] }); // the carrier question goes away
 assert.equal(dispatched(), "1");
 
 // bad / duplicate code

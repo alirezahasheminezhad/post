@@ -229,4 +229,10 @@ assert check.sweep("", "tg:-100:42") == 250 and asked[-1] == {"keep": "42"}
 assert [(m, len(j["message_ids"])) for m, j in got] == [("deleteMessages", 100), ("deleteMessages", 100), ("deleteMessages", 50)] and got[0][1]["chat_id"] == -100
 check.requests.get = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
 assert check.sweep() == 0  # a failed sweep is only logged
+# registration progress bar is deleted on success, kept on failure / when nothing was checked
+dl = []
+check.requests.post = lambda url, json=None, **kw: dl.append(url.split("/")[-1]) or type("R", (), {"status_code": 200})()
+check.TG = "x"
+for drop, want in ((True, ["deleteMessage"]), (False, ["editMessageText"])):
+    dl.clear(); p = check.Progress("tg:1:2", ""); p.finish("done", drop=drop); assert dl == want, dl
 print("ok")

@@ -414,10 +414,17 @@ class Progress:
         while not self.stop.wait(4):
             self.edit(f"⏳ <b>در حال انجام…</b>\n\n{bar(min(0.95, (time.time() - self.t0) / ETA))}")
 
-    def finish(self, text):
+    def finish(self, text, drop=False):
         if self.ok:
             self.stop.set()
             time.sleep(0.2)
+            if drop and self.kind == "tg":  # the result message already says it all: remove the bar
+                try:
+                    r = requests.post(f"https://api.telegram.org/bot{TG}/deleteMessage", json={"chat_id": int(self.chat), "message_id": int(self.id)}, timeout=20)
+                    print("progress delete:", r.status_code)
+                except Exception as e:
+                    print("progress delete failed:", type(e).__name__)
+                return
             self.edit(text)
 
 
@@ -440,7 +447,9 @@ def main():
     except Exception:
         pr.finish("⚠️ <b>انجام نشد</b>؛ سرویس رهگیری جواب نداد. چند دقیقه بعد دوباره امتحان کن.")
         raise
-    pr.finish(outcome(n, changed, failed, os.environ.get("EXPORT") == "1"))
+    export = os.environ.get("EXPORT") == "1"
+    # registration (only_new) and export: the new status message / file is the answer, so the bar goes away on success
+    pr.finish(outcome(n, changed, failed, export), drop=export or (os.environ.get("ONLY_NEW") == "1" and n > 0 and failed == 0))
 
 
 def run():

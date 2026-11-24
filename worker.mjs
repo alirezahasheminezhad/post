@@ -341,8 +341,7 @@ async function act(env, ctx, a, io) {
     const { note, tags } = parseNote(text);
     if (await env.KV.get(key(code))) return io.send("این کد قبلاً ثبت شده.", MENU);
     await env.KV.put(key(code), JSON.stringify({ chat, code, carrier, note, tags, created: Date.now(), last: 0, done: false, fails: 0 }));
-    await io.send(`✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}${tags.length ? `\n🏷 ${tags.map(esc).join(" · ")}` : ""}\n🔢 <code>${code}</code> · ${CARRIER[carrier]}`, MENU);
-    return go({ only_new: "1" }, "⏳ در حال استعلام مرسوله…");
+    return go({ only_new: "1" }, `✅ <b>ثبت شد</b>\n👤 ${esc(note || "—")}${tags.length ? `\n🏷 ${tags.map(esc).join(" · ")}` : ""}\n🔢 <code>${code}</code> · ${CARRIER[carrier]}\n\n⏳ در حال استعلام…`);
   };
 
   if (KNOWN.has(cmd) && !a.cb) a.eat?.push(a.msgIn); // a typed command has done its job once the answer is out (unknown ones are left alone, the bot stays silent on them)
@@ -401,6 +400,7 @@ async function act(env, ctx, a, io) {
       const st = await env.KV.get(`cs:${chat}:${code}`, "json");
       if (!st || !CARRIER[carrier]) return io.send("این مرحله منقضی شده؛ دوباره /add رو بزن.", MENU);
       if (carrier === "post" && !valid(code)) return io.send("کد پست باید ۱۳، ۱۴ یا ۲۴ رقم عدد باشد؛ اگر تیپاکسه همون دکمه رو بزن.");
+      a.eat?.push(a.msgId); // the question has been answered
       return add(code, st.text, carrier);
     }
     case "list":
@@ -476,8 +476,12 @@ async function onTelegram(u, env, ctx) {
   if (q) {
     ctx.waitUntil(tg(env, "answerCallbackQuery", { callback_query_id: q.id })); // stops the button's spinner
     const [cmd, ...args] = (q.data || "").split(":");
-    const a = { chat, user: q.from.id, name: q.from.first_name, msgId: m.message_id, cmd, args, cb: true };
-    return act(env, ctx, a, telegramIO(env, chat, a));
+    const eat = [];
+    const a = { chat, user: q.from.id, name: q.from.first_name, msgId: m.message_id, cmd, args, cb: true, eat };
+    await act(env, ctx, a, telegramIO(env, chat, a));
+    const ids = [...new Set(eat.filter(Boolean))];
+    if (ids.length) ctx.waitUntil(tg(env, "deleteMessages", { chat_id: chat, message_ids: ids }));
+    return;
   }
   const text = m.text || "";
   const quoted = m.reply_to_message?.from?.is_bot ? m.reply_to_message : undefined;
