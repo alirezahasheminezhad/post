@@ -143,6 +143,16 @@ const tg = async (env, method, body) => {
   if (!r.ok) console.log("telegram error", method, r.status, await r.clone().text()); // visible in the Worker's logs
   return r;
 };
+// Every message the bot sends while talking to someone (menus, questions, confirmations, progress bars) is chatter: its id is
+// remembered so the next report can sweep it away. The report, status changes and alerts come from the Action and are never tracked.
+// Costs one KV put per chatter message (ids expire by themselves after 2 days, Telegram's own deletion limit).
+const track = async (env, chat, r) => {
+  try {
+    const id = (await r.clone().json()).result?.message_id;
+    if (id) await env.KV.put(`j:${chat}:${id}`, "1", { expirationTtl: 172800 });
+  } catch {} // a tracking miss only leaves one message behind
+  return r;
+};
 const rb = async (env, method, body) => {
   const r = await fetch(`https://botapi.rubika.ir/v3/${env.RUBIKA_TOKEN}/${method}`, {
     method: "POST",
@@ -169,25 +179,26 @@ const dispatch = (env, inputs) =>
 function telegramIO(env, chat, a) {
   const msg = (text, rows) => ({ text, parse_mode: "HTML", ...(rows && { reply_markup: tgKeyboard(rows) }) });
   return {
-    send: (text, rows) => tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
+    send: async (text, rows) => track(env, chat, await tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) })),
     // progress message: returns a reference the Action uses to keep editing it ("" if Telegram gave no id)
     start: async (text) => {
-      const id = await (await tg(env, "sendMessage", { chat_id: chat, ...msg(text) })).json().then((j) => j.result?.message_id, () => 0);
+      const r = await track(env, chat, await tg(env, "sendMessage", { chat_id: chat, ...msg(text) }));
+      const id = await r.json().then((j) => j.result?.message_id, () => 0);
       return id ? `tg:${chat}:${id}` : "";
     },
-    edit: (text, rows) =>
-      a.msgId ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, ...msg(text, rows) }) : tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) }),
+    edit: async (text, rows) =>
+      a.msgId ? tg(env, "editMessageText", { chat_id: chat, message_id: a.msgId, ...msg(text, rows) }) : track(env, chat, await tg(env, "sendMessage", { chat_id: chat, ...msg(text, rows) })),
     // force_reply + selective opens a reply to this message on the asked person's client; in a group that's also what lets
     // the bot see the answer while Telegram's privacy mode is on.
-    ask: (text, placeholder) => {
+    // (no reply_to: the person's command is deleted right after, and the mention alone makes the reply selective)
+    ask: async (text, placeholder) => {
       const name = a.name || "شما";
-      return tg(env, "sendMessage", {
+      return track(env, chat, await tg(env, "sendMessage", {
         chat_id: chat,
         text: `${name}، ${text}`,
         reply_markup: { force_reply: true, selective: true, input_field_placeholder: placeholder },
         entities: [{ type: "text_mention", offset: 0, length: name.length, user: { id: a.user } }],
-        reply_to_message_id: a.replyTo,
-      });
+      }));
     },
   };
 }
@@ -210,6 +221,7 @@ const editRef = (env, ref, text) => {
 };
 
 // ---------- the bot: same flows on both platforms ----------
+const KNOWN = new Set(["add", "skip", "car", "list", "lt", "find", "history", "v", "del", "dly", "ren", "chk", "check", "report", "export", "cancel", "help", "start", "menu"]);
 async function act(env, ctx, a, io) {
   const { chat, user, cmd, args } = a;
   const sk = `s:${chat}:${user}`;
@@ -333,14 +345,17 @@ async function act(env, ctx, a, io) {
     return go({ only_new: "1" }, "⏳ در حال استعلام مرسوله…");
   };
 
+  if (KNOWN.has(cmd) && !a.cb) a.eat?.push(a.msgIn); // a typed command has done its job once the answer is out (unknown ones are left alone, the bot stays silent on them)
   if (a.text !== undefined) { // plain text: continue a guided question, otherwise (Rubika private only) show the menu
     let st = await env.KV.get(sk, "json");
     // KV can answer "nothing" for up to a minute after the question was stored (a read cached at another location);
     // an answer quoting the bot's own question carries the same information
     if (!st && a.replyText) st = stateFromPrompt(a.replyText);
+    if (st) a.eat?.push(a.msgIn, a.promptId); // an answer to a question: the answer and the answered question both go
     if (!st) {
       const found = codeIn(a.text); // a message that contains a tracking code: offer to register it
       if (found) {
+        a.eat?.push(a.msgIn);
         if (await get(found)) return io.send(`🔢 <code>${found}</code>\nاین کد قبلاً ثبت شده.`, [[{ text: "🔍 دیدنش", data: `v:${found}` }]]);
         return ask(`کد <code>${found}</code> رو پیدا کردم 🔎\nاین مرسوله مال کیه؟ اسم بنویس (یا /skip). می‌تونی #برچسب هم بذاری.`, { step: "note", code: found }, "مثلاً آقای فلانی #مشتری");
       }
@@ -465,11 +480,18 @@ async function onTelegram(u, env, ctx) {
     return act(env, ctx, a, telegramIO(env, chat, a));
   }
   const text = m.text || "";
-  const a = { chat, user: m.from.id, name: m.from.first_name, replyTo: m.message_id, replyText: m.reply_to_message?.from?.is_bot ? m.reply_to_message.text : undefined };
-  if (!text.startsWith("/")) return act(env, ctx, { ...a, text }, telegramIO(env, chat, a));
+  const quoted = m.reply_to_message?.from?.is_bot ? m.reply_to_message : undefined;
+  const eat = []; // message ids to delete once the answer is out (needs the bot to be an admin with "delete messages"; otherwise they just stay)
+  const a = { chat, user: m.from.id, name: m.from.first_name, msgIn: m.message_id, promptId: quoted?.message_id, replyText: quoted?.text, eat };
+  const done = async (p) => {
+    await p;
+    const ids = [...new Set(eat.filter(Boolean))];
+    if (ids.length) ctx.waitUntil(tg(env, "deleteMessages", { chat_id: chat, message_ids: ids }));
+  };
+  if (!text.startsWith("/")) return done(act(env, ctx, { ...a, text }, telegramIO(env, chat, a)));
   const { cmd, at, args } = parseCmd(text);
   if (at && at.toLowerCase() !== BOT) return; // a command meant for another bot in the group
-  return act(env, ctx, { ...a, cmd, args }, telegramIO(env, chat, a));
+  return done(act(env, ctx, { ...a, cmd, args }, telegramIO(env, chat, a)));
 }
 
 // Rubika updates (from getUpdates): { type, chat_id, new_message: { sender_id, text, aux_data: { button_id } } }
@@ -548,6 +570,15 @@ export default {
         return new Response("forbidden", { status: 403 });
       if (url.pathname === "/api/parcels") return Response.json((await allParcels(env)).filter((p) => !p.done));
       if (url.pathname === "/api/all") return Response.json(await allParcels(env));
+      if (url.pathname === "/api/junk") { // chatter ids for the sweep after a report; reading them also forgets them (?chat= limits to one chat, ?keep= spares one message id)
+        const only = url.searchParams.get("chat"), keep = url.searchParams.get("keep");
+        const rows = (await listAll(env, "j:")).flatMap((k) => {
+          const [, chat, id] = k.name.split(":");
+          return (!only || chat === only) && id !== keep ? [{ key: k.name, chat, id: Number(id) }] : [];
+        });
+        await Promise.all(rows.map((r) => env.KV.delete(r.key)));
+        return Response.json(rows.map(({ chat, id }) => ({ chat, id })));
+      }
       if (url.pathname === "/api/update" && req.method === "POST") {
         let rows;
         try {

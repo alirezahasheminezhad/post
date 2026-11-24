@@ -108,7 +108,8 @@ assert.ok(calls.some((c) => c.method === "answerCallbackQuery"));
 await send("/add");
 let q = sent();
 assert.equal(q.reply_markup.force_reply, true);
-assert.equal(q.reply_to_message_id, 50);
+assert.equal(q.reply_to_message_id, undefined); // aimed by the mention; the command itself is deleted
+assert.deepEqual(calls.find((c) => c.method === "deleteMessages").body, { chat_id: GROUP, message_ids: [50] });
 assert.equal(q.entities[0].user.id, 7);
 assert.deepEqual(await KV.get(`s:${GROUP}:7`, "json"), { step: "code" });
 await send("12ab");
@@ -426,4 +427,31 @@ assert.match(sent().text, /کدوم شرکت/);
 await KV.delete(`s:${GROUP}:7`);
 await send(`کدم ${TIP}`); // a bare 22-digit code in a normal message is spotted too
 assert.match(sent().text, /پیدا کردم/);
+
+// cleanup: chatter ids are remembered, typed commands / answers / answered questions are deleted, the sweep API hands the ids out once
+for (const k of [...store.keys()]) if (k.startsWith("j:") || k.startsWith("s:")) store.delete(k);
+let nextId = 900;
+globalThis.fetch = async (url, o) => (calls.push({ url, method: url.split("/").pop(), body: JSON.parse(o.body) }), url.endsWith("sendMessage") ? Response.json({ ok: true, result: { message_id: ++nextId } }) : new Response(null, { status: 204 }));
+const dels = () => calls.filter((c) => c.method === "deleteMessages").map((c) => c.body.message_ids);
+await send("/add");
+const prompt1 = calls.find((c) => c.method === "sendMessage");
+assert.equal([...store.keys()].filter((k) => k.startsWith(`j:${GROUP}:`)).length, 1); // the question is chatter
+assert.deepEqual(dels(), [[50]]);
+await sendReply(TIP, "کد رهگیری مرسوله رو بفرست"); // the answer (id 51) and the question it quotes (no id in this fake: only the answer)
+assert.deepEqual(dels(), [[51]]);
+await KV.delete(`s:${GROUP}:7`); // (the flow above is waiting for an owner name; drop it so this is ordinary talk)
+await send("hello everyone"); // normal group talk is none of the bot's business
+assert.deepEqual(dels(), []);
+await send("/whatever");
+assert.deepEqual(dels(), []);
+const junkKeys = () => [...store.keys()].filter((k) => k.startsWith("j:"));
+assert.ok(junkKeys().length >= 2);
+const keepId = junkKeys()[0].split(":")[2];
+const swept = await (await worker.fetch(new Request(`https://w/api/junk?chat=${GROUP}&keep=${keepId}`, { headers: API }), env)).json();
+assert.ok(swept.length >= 1 && swept.every((r) => r.chat === String(GROUP) && String(r.id) !== keepId));
+assert.deepEqual(junkKeys().map((k) => k.split(":")[2]), [keepId]); // the spared one is still remembered
+assert.deepEqual(await (await worker.fetch(new Request("https://w/api/junk?chat=999", { headers: API }), env)).json(), []);
+assert.equal((await worker.fetch(new Request("https://w/api/junk"), env)).status, 403);
+for (const k of junkKeys()) store.delete(k);
+await KV.delete(`s:${GROUP}:7`);
 console.log("ok");

@@ -37,6 +37,65 @@ ICONS = (("تحویل گیرنده", "✅"), ("نامه رسان", "🛵"), ("ت
 esc = lambda s: html.escape(str(s), quote=False)
 fa = lambda n: str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 RLM = "‏"  # right-to-left mark: keeps lines that start with an emoji or digits laid out right-to-left
+CARRIER = {"post": "📮 پست", "tipax": "🚛 تیپاکس"}
+carrier_tag = lambda p: CARRIER.get(p.get("carrier"), CARRIER["post"])  # a record without a carrier is Iran Post
+MONTHS = "فروردین اردیبهشت خرداد تیر مرداد شهریور مهر آبان آذر دی بهمن اسفند".split()
+WEEKDAYS = "دوشنبه سه‌شنبه چهارشنبه پنجشنبه جمعه شنبه یکشنبه".split()  # indexed by datetime.weekday()
+LATIN = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def to_jalali(d):
+    """date -> (year, month, day) in the Persian calendar (standard 33-year-cycle arithmetic)."""
+    gy, gm, gd = d.year, d.month, d.day
+    days = 355666 + 365 * gy + ((gy + (gm > 2) + 3) // 4) - ((gy + (gm > 2) + 99) // 100) + ((gy + (gm > 2) + 399) // 400) + gd + (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)[gm - 1]
+    jy = -1595 + 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    return (jy, 1 + days // 31, 1 + days % 31) if days < 186 else (jy, 7 + (days - 186) // 30, 1 + (days - 186) % 30)
+
+
+def from_jalali(jy, jm, jd):
+    """(year, month, day) Persian -> datetime.date."""
+    jy += 1595
+    days = -355668 + 365 * jy + (jy // 33) * 8 + (jy % 33 + 3) // 4 + jd + ((jm - 1) * 31 if jm < 7 else (jm - 7) * 30 + 186)
+    gy = 400 * (days // 146097)
+    days %= 146097
+    if days > 36524:
+        days -= 1
+        gy += 100 * (days // 36524)
+        days %= 36524
+        if days >= 365:
+            days += 1
+    gy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        gy += (days - 1) // 365
+        days = (days - 1) % 365
+    return datetime(gy, 1, 1).date() + timedelta(days=days)
+
+
+def long_date(jy, jm, jd, hhmm):
+    """'جمعه ۲۹ آبان ۱۴۰۵ – ساعت ۲۳:۲۳'"""
+    wd = WEEKDAYS[from_jalali(jy, jm, jd).weekday()]
+    return f"{wd} {fa(jd)} {MONTHS[jm - 1]} {fa(jy)} – ساعت {fa(hhmm)}"
+
+
+def when(at):
+    """Post/Tipax stamp '1405/08/29 23:23:05' (Persian date) -> long Persian date; anything else is shown as it came."""
+    m = re.match(r"\s*(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})", str(at).translate(LATIN))
+    if not m or not (1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31):
+        return str(at)
+    return long_date(int(m[1]), int(m[2]), int(m[3]), f"{int(m[4]):02d}:{m[5]}")
+
+
+def now_line():
+    n = datetime.now(TEHRAN)
+    jy, jm, jd = to_jalali(n.date())
+    return long_date(jy, jm, jd, n.strftime("%H:%M"))
 
 
 def _hard_split(part, limit):
@@ -64,22 +123,23 @@ def _hard_split(part, limit):
 
 
 def chunks(text, limit=4000):
-    """Split at blank lines so each message stays under Telegram's 4096 limit without cutting a tag.
+    """Split at blank lines and report separator lines so each message stays under Telegram's 4096 limit without cutting a tag.
     A single block that is itself over the limit is hard-split instead of being sent oversized."""
+    bits = re.split(r"(\n\n|(?<=━{18})\n)", text)  # blocks and, in between, the separator that followed each
+    parts, seps = bits[0::2], bits[1::2]
     out, cur = [], ""
-    for part in text.split("\n\n"):
+    for i, part in enumerate(parts):
         if len(part) > limit:
             if cur:
                 out.append(cur)
                 cur = ""
             out.extend(_hard_split(part, limit))
             continue
-        piece = part if not cur else cur + "\n\n" + part
+        piece = cur + seps[i - 1] + part if cur else part
         if len(piece) <= limit:
             cur = piece
         else:
-            if cur:
-                out.append(cur)
+            out.append(cur)
             cur = part
     if cur:
         out.append(cur)
@@ -143,7 +203,7 @@ def fmt(p, new):
     if loc and loc not in last["status"]:
         box.append(f"📍 {esc(loc)}")
     box.append(f"🕒 {esc(last['date'])} · {esc(last['time'])}")
-    out = [r(f"📦 <b>{esc(p['note'] or 'مرسوله')}</b>"), r(f"🔢 <code>{esc(p['code'])}</code>")] + ([r("🏷 " + " · ".join(esc(t) for t in p["tags"]))] if p.get("tags") else []) + ["", "<blockquote>" + "\n".join(map(r, box)) + "</blockquote>"]
+    out = [r(f"📦 <b>{esc(p['note'] or 'مرسوله')}</b>"), r(f"🔢 <code>{esc(p['code'])}</code> · {carrier_tag(p)}")] + ([r("🏷 " + " · ".join(esc(t) for t in p["tags"]))] if p.get("tags") else []) + ["", "<blockquote>" + "\n".join(map(r, box)) + "</blockquote>"]
     cl = courier_line(p.get("courier") or courier(last))
     if cl:
         out += ["", r(cl)]
@@ -198,7 +258,7 @@ def alerts(p):
     """One-time messages: stuck in one place (once per place), registered too long ago (once)."""
     out = []
     stuck, late = warnings(p)
-    head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{esc(p['code'])}</code>"
+    head = f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{esc(p['code'])}</code> · {carrier_tag(p)}"
     if stuck and p.get("stuckFor") != p["loc"]:
         p["stuckFor"] = p["loc"]
         out.append(f"{RLM}⚠️ <b>مرسوله گیر کرده؟</b>\n{head}\n\n<blockquote>{RLM}📍 {esc(p['loc'])}\n{RLM}⏳ {fa(stuck)} روزه تغییر محل نداشته\n{RLM}🕒 {esc(p.get('at', ''))}</blockquote>")
@@ -220,30 +280,58 @@ def schedule(p, now=None):
         p["doneAt"] = ms
 
 
+LINE = "━━━━━━━━━━━━━━━━━━"
+
+
 def summary(ps, changed):
-    """One daily overview per chat (Telegram HTML): counts, then every parcel in its own block."""
-    ok = [p for p in ps if not p["done"]]
+    """One daily overview per chat (Telegram HTML): counts, then one numbered block per parcel, time of the report at the bottom."""
     gone = [p for p in ps if p["done"]]
-    lines = ["📊 <b>گزارش روزانه‌ی رهگیر پست</b>", "━━━━━━━━━━━━━━━", f"⏳ در راه: <b>{fa(len(ok))}</b>  ·  🔔 تغییر امروز: <b>{fa(len(changed))}</b>  ·  ✅ تحویل/پایان: <b>{fa(len(gone))}</b>"]
-    for p in ok + gone:
-        ic = "⌛" if p.get("expired") else "✅" if p["done"] else "⏳"
-        box = [f"{ic} <b>{esc(p['note'] or 'مرسوله')}</b>", f"🔢 <code>{p['code']}</code>", f"📍 {esc(p.get('status') or 'هنوز استعلام نشده')}"]
+    r = lambda l: RLM + l
+    out = [r("📦 <b>گزارش روزانه رهگیری مرسولات</b>"), LINE, r("📊 <b>خلاصه وضعیت</b>"),
+           r(f"⏳ مرسولات ثبت‌شده: <b>{fa(len(ps))}</b>"), r(f"🔔 تغییر وضعیت امروز: <b>{fa(len(changed))}</b>"), r(f"✅ تحویل‌شده / پایان‌یافته: <b>{fa(len(gone))}</b>"), LINE]
+    for i, p in enumerate(sorted(ps, key=lambda x: x["done"]), 1):
+        dot = "⚫" if p.get("expired") else "🟢" if p["done"] else "🟠" if p.get("status") else "⚪"
+        status = p.get("status") or "هنوز استعلام نشده است"
+        out += [r(f"<b>{fa(i)}. {esc(p['note'] or 'مرسوله')}</b> · {carrier_tag(p)}"), r(f"{dot} وضعیت: {esc(status)}"), r("🔢 کد رهگیری:"), r(f"<code>{esc(p['code'])}</code>")]
         if p.get("at"):
-            box.append(f"🕒 {esc(p['at'])}")
+            out += [r("🕒 آخرین بروزرسانی:"), r(esc(when(p["at"])))]
         if courier_line(p.get("courier")):
-            box.append(courier_line(p["courier"]))
+            out.append(r(courier_line(p["courier"])))
         if p.get("tags"):
-            box.append("🏷 " + " · ".join(esc(t) for t in p["tags"]))
+            out.append(r("🏷 " + " · ".join(esc(t) for t in p["tags"])))
         if not p["done"]:
             stuck, late = warnings(p)
             if stuck:
-                box.append(f"⚠️ {fa(stuck)} روزه توی «{esc(p['loc'])}» مونده")
+                out.append(r(f"⚠️ {fa(stuck)} روزه توی «{esc(p['loc'])}» مونده"))
             if late:
-                box.append(f"⏰ {fa(late)} روز از ثبت گذشته")
-        lines += ["", "<blockquote>" + "\n".join(RLM + b for b in box) + "</blockquote>"]
+                out.append(r(f"⏰ {fa(late)} روز از ثبت گذشته"))
+        out.append(LINE)
     if not ps:
-        lines += ["", "مرسوله‌ای در حال پیگیری نیست."]
-    return "\n".join(RLM + l if l and not l.startswith("<") else l for l in lines)
+        out += [r("مرسوله‌ای در حال پیگیری نیست."), LINE]
+    return "\n".join(out + [r("🕘 گزارش وضعیت مرسولات"), r(f"🗓 {now_line()}")])
+
+
+def sweep(to="", prog=""):
+    """Delete the chatter the Worker remembered (menus, questions, confirmations, old progress bars) so the chat keeps only the
+    report, status changes and alerts. `to` limits it to one chat, `prog` is this run's own progress message, left for its final text."""
+    keep = prog.split(":")[-1] if prog.startswith("tg:") else ""
+    try:
+        rows = requests.get(f"{WORKER}/api/junk", params={k: v for k, v in (("chat", to), ("keep", keep)) if v}, headers=AUTH, timeout=30).json()
+    except Exception as e:
+        print("sweep failed:", type(e).__name__)
+        return 0
+    by = {}
+    for r in rows:
+        if str(r["chat"]).lstrip("-").isdigit():  # Telegram chats only
+            by.setdefault(int(r["chat"]), []).append(r["id"])
+    for chat, ids in by.items():
+        for i in range(0, len(ids), 100):  # deleteMessages takes at most 100 ids; gone or too-old ones are skipped by Telegram
+            try:
+                r = requests.post(f"https://api.telegram.org/bot{TG}/deleteMessages", json={"chat_id": chat, "message_ids": ids[i:i + 100]}, timeout=30)
+                print("sweep:", chat, len(ids[i:i + 100]), r.status_code)
+            except Exception as e:
+                print("sweep failed:", type(e).__name__)
+    return sum(map(len, by.values()))
 
 
 def export(parcels, path="history/history.xlsx"):
@@ -402,9 +490,9 @@ def run():
             if new:
                 say(p["chat"], fmt(p, new))
             elif p.get("expired"):
-                say(p["chat"], f"{RLM}⌛ <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>\n\n{RLM}۹۰ روز گذشت و تحویل ثبت نشد؛ پیگیری متوقف شد و توی تاریخچه موند.")
+                say(p["chat"], f"{RLM}⌛ <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code> · {carrier_tag(p)}\n\n{RLM}۹۰ روز گذشت و تحویل ثبت نشد؛ پیگیری متوقف شد و توی تاریخچه موند.")
             elif only_new:
-                say(p["chat"], f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code>\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
+                say(p["chat"], f"{RLM}📦 <b>{esc(p['note'] or 'مرسوله')}</b>\n{RLM}🔢 <code>{p['code']}</code> · {carrier_tag(p)}\n\n{RLM}هنوز رویدادی ثبت نشده؛ در چک بعدی پیگیری می‌شه.")
             finished = finished or p["done"]
         seen.append(p)
         print(p["code"], "-> last", p["last"], "done", p["done"], "fails", p["fails"])
@@ -422,6 +510,8 @@ def run():
                     say(chat, summary([p for p in seen if p["chat"] == chat], [p for p in changed if p["chat"] == chat]))
                 except Exception as e:
                     print("summary failed:", type(e).__name__)
+        if env("EVENT") == "schedule":  # the morning run also clears yesterday's chatter; a manual report leaves the menu you are using
+            sweep(env("TO"), env("PROG"))
     if finished or env("EXPORT") == "1":  # refresh the downloadable history whenever something was delivered
         try:
             path = export(requests.get(f"{WORKER}/api/all", headers=AUTH, timeout=30).json())

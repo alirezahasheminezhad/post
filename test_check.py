@@ -109,7 +109,8 @@ assert mv["locSince"] == t1  # same place: clock keeps running
 
 # daily summary
 s = check.summary([{"code": "1", "note": "احمد", "done": False, "status": "در راه", "at": "d t"}, {"code": "2", "note": "", "done": True, "status": "تحویل"}], [{}])
-assert "در راه: <b>۱</b>" in s and "<b>احمد</b>" in s and "d t" in s and "<code>2</code>" in s
+assert "مرسولات ثبت‌شده: <b>۲</b>" in s and "تحویل‌شده / پایان‌یافته: <b>۱</b>" in s and "۱. احمد</b> · 📮 پست" in s and "d t" in s and "<code>2</code>" in s
+assert "🟠 وضعیت: در راه" in s and "🟢 وضعیت: تحویل" in s and "🗓" in s.splitlines()[-1]  # delivered parcels go last; the time of the report is the last line
 assert "نیست" in check.summary([], [])
 
 # long messages split at block boundaries: every chunk under the limit, every blockquote intact
@@ -118,7 +119,7 @@ long = check.summary(many, [])
 parts = check.chunks(long)
 assert len(parts) > 1 and all(len(p) <= 4000 for p in parts)
 assert all(p.count("<blockquote>") == p.count("</blockquote>") for p in parts)
-assert "".join(p.replace("\n\n", "") for p in parts) == long.replace("\n\n", "")  # nothing lost
+assert "".join(p.replace("\n", "") for p in parts) == long.replace("\n", "")  # nothing lost
 sent2 = []
 check.requests.post = lambda url, json=None, **kw: sent2.append(json) or type("R", (), {"ok": True, "status_code": 200, "raise_for_status": lambda s: None})()
 check.RUBIKA_TOKEN, check.RUBIKA_CHAT = "", ""
@@ -207,4 +208,25 @@ try:
     raise SystemExit("expected failure")
 except RuntimeError:
     pass
+# report: carrier next to each parcel, long Persian date (checked against a real calendar: 1405/08/29 was a Friday, 1405/09/02 a Monday)
+from datetime import date
+assert check.to_jalali(date(2026, 11, 23)) == (1405, 9, 2) and check.from_jalali(1405, 9, 2) == date(2026, 11, 23)
+assert all(check.from_jalali(*check.to_jalali(date(2020, 1, 1) + __import__("datetime").timedelta(days=i))) == date(2020, 1, 1) + __import__("datetime").timedelta(days=i) for i in range(0, 4000, 7))
+assert check.when("1405/08/29 23:23:05") == "جمعه ۲۹ آبان ۱۴۰۵ – ساعت ۲۳:۲۳" and check.when("۱۴۰۵/۰۹/۰۲ 14:19") == "دوشنبه ۲ آذر ۱۴۰۵ – ساعت ۱۴:۱۹"
+assert check.when("d t") == "d t" and check.when("1405/13/40 10:00") == "1405/13/40 10:00"  # not a date: shown as it came
+rep2 = check.summary([{"code": "T1", "note": "رحیم", "carrier": "tipax", "done": False, "status": "ثبت سفارش", "at": "1405/09/02 14:19:58"}, {"code": "P1", "note": "علی", "done": False}], [])
+assert "۱. رحیم</b> · 🚛 تیپاکس" in rep2 and "۲. علی</b> · 📮 پست" in rep2 and "⚪ وضعیت: هنوز استعلام نشده است" in rep2 and "دوشنبه ۲ آذر ۱۴۰۵ – ساعت ۱۴:۱۹" in rep2
+assert "· 🚛 تیپاکس" in check.fmt({"code": "T1", "note": "", "carrier": "tipax", "done": False}, [evs[0]])
+# sweep: groups the remembered ids per chat, 100 per call, spares this run's own progress message, ignores Rubika chats
+class _J:
+    def json(self):
+        return [{"chat": "-100", "id": i} for i in range(1, 251)] + [{"chat": "g0abc", "id": 7}]
+got, asked = [], []
+check.requests.get = lambda url, params=None, **kw: asked.append(params) or _J()
+check.requests.post = lambda url, json=None, **kw: got.append((url.split("/")[-1], json)) or type("R", (), {"ok": True, "status_code": 200})()
+check.WORKER = "https://w"
+assert check.sweep("", "tg:-100:42") == 250 and asked[-1] == {"keep": "42"}
+assert [(m, len(j["message_ids"])) for m, j in got] == [("deleteMessages", 100), ("deleteMessages", 100), ("deleteMessages", 50)] and got[0][1]["chat_id"] == -100
+check.requests.get = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+assert check.sweep() == 0  # a failed sweep is only logged
 print("ok")
