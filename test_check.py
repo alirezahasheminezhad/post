@@ -21,21 +21,14 @@ assert "<b>مرسوله تحویل گیرنده گردیده است</b>" in msg 
 assert "مراحل قبلی:" in msg and "تولید بارکد" in msg and msg.endswith("پیگیری متوقف شد.</b>")
 assert check.fmt({"code": "1", "note": "", "done": False}, [evs[0]]).count("مراحل قبلی") == 0
 
-# an upstream failure must surface its real reason, not be masked
+# Iran Post has no working relay: the lookup fails at once with a readable reason, it does not retry a dead service
 import track
 
-
-class Down:
-    ok, status_code, text = False, 500, '{"error":"Read timed out"}'
-
-
-track.requests.Session.get = lambda self, *a, **k: Down()
-track.time.sleep = lambda s: None
 try:
-    track.track("x", tries=2)
+    track.track("x")
     raise SystemExit("should have failed")
 except RuntimeError as e:
-    assert "500" in str(e) and "Read timed out" in str(e), e
+    assert "Iranian IP" in str(e), e
 
 # schedule: delivered gets doneAt once; 90 days without delivery expires; otherwise untouched (checked every day)
 q = {"done": False, "created": 0}
