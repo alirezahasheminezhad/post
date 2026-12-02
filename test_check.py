@@ -182,26 +182,66 @@ assert [e["index"] for e in check.refresh(pt)] == ["1", "2"]
 check.track_tipax = lambda code: (_ for _ in ()).throw(AssertionError("tipax lookup used for a post parcel"))
 check.track = lambda code: {"events": evs}
 assert [e["index"] for e in check.refresh({"code": "x", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False})] == ["1", "2"]
-# tipax.py against the real radgir answer (captured 2026-11-23): newest-first steps are renumbered oldest = 1
+# tipax.py against the real tipaxco.com page (captured 2026-12-02): oldest step = 1, city/agency become the location
 import tipax
 
-class _R:
-    ok, status_code = True, 200
-    def json(self):
-        return {"success": True, "data": {"valid": True, "empty": False, "events": [
-            {"index": "1", "date": "1405/09/02", "time": "14:19:58", "status": "دریافت توسط تیپاکس یار مبدا", "location": "", "courier": None},
-            {"index": "2", "date": "1405/09/02", "time": "14:19:58", "status": "ثبت سفارش", "location": "نمایندگی : چابهارمکران", "courier": None}]}}
+_FORM = '''<form><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="vs&amp;1" />
+<input name="__RequestVerificationToken" type="hidden" value="tok" />
+<input name="ctl15$ctl09$ctl01$Tracking2600$_txtTRacking" type="text" id="x" class="form-control" /></form>'''
 
-tipax.requests.post = lambda *a, **k: _R()
+
+def _step(d, t, st, extra=""):
+    return f'<div class="col-xs-12 noPadding"> <div class="col-xs-4 noPadding fpoDate"> <span class="fpoDateSpan">{d} {t}</span> </div> <div class="col-xs-8 noPadding divMarTop10 fpoBorder"> <div class=""> <span class="SuccessState">{st}</span> </div> {extra} </div> </div>'
+
+
+_R = lambda a, b: f'<div class="SuccessStateR"> <span>{a} : </span> <span>{b}</span> </div>'
+_RESULT = (_FORM + _step("1405/09/02", "14:19:58", "ثبت سفارش", _R("نمایندگی", "چابهارمکران")) + _step("1405/09/02", "14:19:58", "دریافت توسط تیپاکس یار مبدا")
+           + _step("1405/09/03", "14:10:40", "تحویل بسته به مرکز پردازش (زاهدان) ", _R("شهر", "زاهدان")) + _step("1405/09/06", "09:30:35", "تحویل بسته به مرکز پردازش مقصد", _R("شهر", "مشهد"))
+           + _step("1405/09/07", "08:09:32", "تحویل بسته به تیپاکس یار مقصد برای توزیع") + _step("1405/09/07", "16:53:38", "تحویل بسته به گیرنده", _R("نام گیرنده", "کلندرزهی"))
+           + '</div> <div class="trackingImg"> <span id="a_lblContractCode2">5110020261123141926266</span> <span id="a_lblSenderCityName">چابهار</span> <span id="a_lblReceiverCityName">مشهد</span>')
+
+
+class _Resp:
+    ok, status_code = True, 200
+
+    def __init__(self, text):
+        self.text = text
+
+
+class _Sess:
+    headers = {}
+    sent = None
+    result = _RESULT
+
+    def get(self, url, **k):
+        return _Resp(_FORM)
+
+    def post(self, url, data=None, **k):
+        _Sess.sent = data
+        return _Resp(_Sess.result)
+
+
+tipax.requests.Session = _Sess
 d = tipax.track("5110020261123141926266")
-assert [(e["index"], e["status"]) for e in d["events"]] == [("2", "دریافت توسط تیپاکس یار مبدا"), ("1", "ثبت سفارش")]
+assert d["valid"] and [e["index"] for e in d["events"]] == list("123456")
+assert d["events"][0]["status"] == "ثبت سفارش" and d["events"][0]["location"] == "چابهارمکران" and d["events"][2]["location"] == "زاهدان"
+assert d["events"][-1]["status"] == "تحویل به گیرنده (کلندرزهی)" and d["events"][-1]["time"] == "16:53:38"
+assert _Sess.sent["ctl15$ctl09$ctl01$Tracking2600$_rblType"] == "2" and _Sess.sent["__VIEWSTATE"] == "vs&1" and _Sess.sent["__EVENTTARGET"].endswith("$_btnTracking")
+assert {i["key"]: i["value"] for i in d["parcel_info"]}["شماره قرارداد"] == "5110020261123141926266"
+tipax.track("PAST202440163")
+assert _Sess.sent["ctl15$ctl09$ctl01$Tracking2600$_rblType"] == "3"  # letters = barcode
 check.track_tipax = tipax.track
 pt2 = {"code": "5110020261123141926266", "carrier": "tipax", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False}
 new = check.refresh(pt2)
-assert [e["status"] for e in new] == ["ثبت سفارش", "دریافت توسط تیپاکس یار مبدا"] and pt2["last"] == 2 and not pt2["done"]
-assert pt2["status"] == "دریافت توسط تیپاکس یار مبدا" and check.refresh(pt2) == []  # nothing new next time
-assert check.DELIVERED[1] not in "تحویل به تیپاکس یار مقصد"  # a hand-over between couriers must not end tracking
-tipax.requests.post = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+assert [e["status"] for e in new][0] == "ثبت سفارش" and pt2["last"] == 6 and pt2["done"] and check.refresh(pt2) == []  # delivered: tracking ends
+assert not any(k in "تحویل بسته به تیپاکس یار مقصد برای توزیع" for k in check.DELIVERED)  # a hand-over between couriers must not end tracking
+_Sess.result = _FORM  # no steps on the page: the code is unknown -> a failed lookup, not a quiet success
+try:
+    check.refresh({"code": "bad", "carrier": "tipax", "note": "", "chat": 1, "last": 0, "fails": 0, "done": False})
+    raise SystemExit("valid=false should raise")
+except ValueError:
+    pass
+tipax.requests.Session = lambda: (_ for _ in ()).throw(OSError("down"))
 tipax._pause = lambda n: None
 try:
     tipax.track("x")
