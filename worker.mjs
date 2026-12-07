@@ -583,6 +583,20 @@ export default {
         await Promise.all(rows.map((r) => env.KV.delete(r.key)));
         return Response.json(rows.map(({ chat, id }) => ({ chat, id })));
       }
+      if (url.pathname === "/api/postcache") { // Iran Post results uploaded by the desktop app (postban/), read by track.py
+        const code = url.searchParams.get("code") || "";
+        if (!/^\d{13,24}$/.test(code)) return new Response("bad code", { status: 400 });
+        if (req.method === "POST") {
+          const body = await req.text();
+          let events;
+          try { events = JSON.parse(body).events; } catch {}
+          if (!Array.isArray(events) || !events.length || body.length > 200000) return new Response("bad data", { status: 400 });
+          await env.KV.put(`pc:${code}`, body, { expirationTtl: 172800 }); // 2 days: an old answer must not pass as fresh
+          return new Response("ok");
+        }
+        const hit = await env.KV.get(`pc:${code}`, "json");
+        return hit ? Response.json(hit) : new Response("not found", { status: 404 });
+      }
       if (url.pathname === "/api/update" && req.method === "POST") {
         let rows;
         try {

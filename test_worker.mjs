@@ -182,6 +182,12 @@ await KV.delete(`p:${GROUP}:1234567890123`);
 
 // API: needs auth, returns active parcels, update merges extra fields (and ignores deleted ones)
 assert.equal((await worker.fetch(new Request("https://w/api/parcels"), env)).status, 403);
+const pc = (init, code = "1".repeat(24)) => worker.fetch(new Request(`https://w/api/postcache?code=${code}`, { headers: API, ...init }), env);
+assert.equal((await pc()).status, 404);
+assert.equal((await pc({ method: "POST", body: '{"events":[]}' })).status, 400);
+assert.equal((await pc({ method: "POST", body: '{"events":[{"index":1}]}' })).status, 200);
+assert.equal((await (await pc()).json()).events.length, 1);
+assert.equal((await pc({}, "abc")).status, 400);
 const parcels = await (await worker.fetch(new Request("https://w/api/parcels", { headers: API }), env)).json();
 assert.equal(parcels.length, 1);
 const upd = [{ key: parcels[0].key, last: 8, done: true, fails: 0, status: "تحویل شد", at: "d t" }, { key: "p:1:gone", last: 1 }];
