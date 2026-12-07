@@ -58,11 +58,12 @@ class Bound(HTTPAdapter):
     def init_poolmanager(self, *a, **k):
         super().init_poolmanager(*a, socket_options=[self.option], **k)
 
-def session():
+def session(bound=True):
     global _ip
+    _ip = None
     s = requests.Session()
     s.trust_env = False  # ignore system/env proxy
-    if os.name != "nt":
+    if os.name != "nt" or not bound:
         return s
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command", PS], capture_output=True, text=True,
