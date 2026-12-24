@@ -271,3 +271,11 @@ check.TG = "x"
 for drop, want in ((True, ["deleteMessage"]), (False, ["editMessageText"])):
     dl.clear(); p = check.Progress("tg:1:2", ""); p.finish("done", drop=drop); assert dl == want, dl
 print("ok")
+
+# new post.ir page has no row numbers: stored numbers are kept by date+time, only later events are new
+ev = lambda i, t, s: {"index": i, "date": "d", "time": t, "status": s, "location": ""}
+old = {"code": "x", "note": "", "chat": 1, "last": 3, "fails": 0, "done": False, "events": [ev(1, "1", "بارکد"), ev(2, "2", "قبول"), ev(3, "3", "ورود")]}
+check.track = lambda code: {"renumber": True, "events": [ev(1, "2", "قبول مرسوله"), ev(2, "3", "ورود"), ev(3, "4", "تحویل گیرنده")]}
+assert [e["index"] for e in check.refresh(old)] == [4] and old["done"] and [e["index"] for e in old["events"]] == [1, 2, 3, 4], old
+assert check.refresh(old) == []
+print("renumber ok")

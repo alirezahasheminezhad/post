@@ -219,6 +219,24 @@ def fmt(p, new):
     return "\n".join(out)
 
 
+def align(p, fresh):
+    """The new post.ir page has no row numbers: keep the stored number of an event with the same date and time,
+    and number the rest after everything already seen."""
+    stamp = lambda e: (" ".join(str(e.get("date", "")).split()), str(e.get("time", "")))
+    known = {}
+    for e in sorted(p.get("events") or [], key=lambda e: int(e["index"])):
+        known.setdefault(stamp(e), []).append(int(e["index"]))
+    if not known:
+        return
+    top = max([p.get("last", 0)] + [i for v in known.values() for i in v])
+    for e in fresh:
+        if known.get(stamp(e)):
+            e["index"] = known[stamp(e)].pop(0)
+        else:
+            top += 1
+            e["index"] = top
+
+
 def refresh(p):
     """Fetch the parcel, return events newer than p['last'] and update p."""
     data = (track_tipax if p.get("carrier") == "tipax" else track)(p["code"])  # no carrier = old record = Iran Post
@@ -228,6 +246,9 @@ def refresh(p):
     fresh = [{**{k: e.get(k, "") for k in ("index", "date", "time", "status", "location")}, **({"courier": courier(e)} if courier(e) else {})} for e in events]
     # the whole timeline is kept with the parcel (post.ir only serves ~6 months), so it can be exported later:
     # merge by index, never replace — events post.ir has already dropped must survive in our copy
+    if data.get("renumber"):
+        align(p, fresh)
+        events = fresh
     merged = {str(e["index"]): e for e in p.get("events") or []}
     for e in fresh:
         merged[str(e["index"])] = e

@@ -70,9 +70,12 @@ def sync():
             say(f"استعلام {i} از {len(todo)}…")
             data = check(code)
             if data:
-                api(f"/api/postcache?code={code}", json=data)
-                log.info("%s | به ربات فرستاده شد", code)
-                ok += 1
+                try:  # one failed upload must not stop the remaining parcels
+                    api(f"/api/postcache?code={code}", json=data)
+                    log.info("%s | به ربات فرستاده شد", code)
+                    ok += 1
+                except requests.RequestException as e:
+                    log.error("%s | ارسال به ربات ناموفق: %s", code, type(e).__name__)
         say(f"آخرین همگام‌سازی {time.strftime('%H:%M')} — موفق {ok} از {len(todo)}")
     except Exception as e:
         status = getattr(getattr(e, "response", None), "status_code", "")

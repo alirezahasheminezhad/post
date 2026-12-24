@@ -47,7 +47,7 @@ def record(code, ok, events=None):
         pass
 
 def lookup(code):
-    from postir import track  # lazy: needs ddddocr
+    from postir import track  # lazy import
     c, res = cfg(), {"t": time.time()}
     try:
         data = track(code)
@@ -114,7 +114,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def local(self):
-        if self.headers.get("Origin") in (None, "null"):
+        # the Host check blocks DNS rebinding (a web page pointing its own domain at 127.0.0.1)
+        if self.headers.get("Origin") in (None, "null") and self.headers.get("Host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
             return True
         self.send(403, {"error": "forbidden"})
         return False

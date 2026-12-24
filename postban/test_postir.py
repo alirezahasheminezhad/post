@@ -1,10 +1,18 @@
-from postir import parse
-page = '''<div id="pnlResult"><div class="newtdheader col-lg-6">شنبه</div>
-<div class="row newrowdata"><div class="newtddata a">2</div><div class="newtddata">ب</div><div class="newtddata">تهران</div><div class="newtddata">10:00</div></div>
-<div class="row newrowdata"><div class="newtddata a">1</div><div class="newtddata">الف</div><div class="newtddata">قم</div><div class="newtddata">09:00</div></div></div>'''
+from postir import parse, solve
+
+def item(title, clock, extra="", btn=""):
+    return (f'<div class="event-item"><div class="event-body"><div class="event-title">{title} {btn}</div>'
+            f'<div class="event-meta"><span><i class="fas fa-clock" aria-hidden="true"></i> {clock}</span>{extra}</div></div></div>')
+
+loc = '<span><i class="fas fa-location-dot" aria-hidden="true"></i> &#x62A;&#x647;&#x631;&#x627;&#x646;</span>'
+btn = '<button type="button" class="link-action show-postman" data-user-id="1" data-postnode-id="2" data-fullname="ali">x</button>'
+page = (item("الف", "شنبه 30 آبان ماه 1405 - 09:00") + item("ج", "دوشنبه 2 آذر ماه 1405 - 10:00", loc, btn)
+        + item("ب", "یکشنبه 1 آذر ماه 1405 - 08:00") + '<div id="listView">' + item("تکراری", "شنبه 30 آبان ماه 1405 - 09:00"))
 e = parse(page)
-assert [x["index"] for x in e] == [1, 2] and e[1]["status"] == "ب" and e[0]["date"] == "شنبه", e
+assert [(x["index"], x["status"]) for x in e] == [(1, "الف"), (2, "ب"), (3, "ج")], e
+assert e[2]["location"] == "تهران" and e[2]["courier"]["images"][0].endswith("uid=1&pid=2"), e
 assert parse("<html></html>") == []
+assert solve("<svg><text x='42' y='1'>8</text><text x='18' y='1'>2</text></svg>") == "28"
 print("ok")
 
 from direct import answer_ip
