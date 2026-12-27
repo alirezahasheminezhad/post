@@ -279,3 +279,7 @@ check.track = lambda code: {"renumber": True, "events": [ev(1, "2", "قبول م
 assert [e["index"] for e in check.refresh(old)] == [4] and old["done"] and [e["index"] for e in old["events"]] == [1, 2, 3, 4], old
 assert check.refresh(old) == []
 print("renumber ok")
+old = {"code": "x", "note": "", "chat": 1, "last": 2, "fails": 0, "done": False, "events": [dict(ev(1, "1", "a"), date="ساعت"), dict(ev(2, "2", "b"), date="ساعت")]}
+check.track = lambda code: {"renumber": True, "events": [dict(ev(1, "1", "a"), date="1 آذر 1405"), dict(ev(2, "2", "b"), date="1 آذر 1405")]}
+assert check.refresh(old) == [] and len(old["events"]) == 2, old
+print("broken date ok")

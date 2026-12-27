@@ -222,7 +222,9 @@ def fmt(p, new):
 def align(p, fresh):
     """The new post.ir page has no row numbers: keep the stored number of an event with the same date and time,
     and number the rest after everything already seen."""
-    stamp = lambda e: (" ".join(str(e.get("date", "")).split()), str(e.get("time", "")))
+    def stamp(e):  # the old parser stored the label "ساعت" as the date of some events: match those by time only
+        date = " ".join(str(e.get("date", "")).split())
+        return (date if re.search(r"\d", date) else "", str(e.get("time", "")))
     known = {}
     for e in sorted(p.get("events") or [], key=lambda e: int(e["index"])):
         known.setdefault(stamp(e), []).append(int(e["index"]))
@@ -230,8 +232,9 @@ def align(p, fresh):
         return
     top = max([p.get("last", 0)] + [i for v in known.values() for i in v])
     for e in fresh:
-        if known.get(stamp(e)):
-            e["index"] = known[stamp(e)].pop(0)
+        same = known.get(stamp(e)) or known.get(("", stamp(e)[1]))
+        if same:
+            e["index"] = same.pop(0)
         else:
             top += 1
             e["index"] = top
