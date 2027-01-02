@@ -13,7 +13,7 @@ jobs:
       NAME: post-tracker
       CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: node test_worker.mjs
       - name: Upload script
         run: |
